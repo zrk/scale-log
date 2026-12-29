@@ -19,6 +19,7 @@ No account, no cloud, no pairing: the scale broadcasts every measurement, and Sc
 - A weigh-in never opens a window, and neither does starting at login.
 - The "Last:" line always shows the date and local time.
 - People without any impedance reading don't get empty charts or impedance advice.
+- With no people added the dashboard shows the weight history instead of an empty form.
 
 ## Features
 
@@ -33,7 +34,8 @@ No account, no cloud, no pairing: the scale broadcasts every measurement, and Sc
   sorts each measure into needs attention, fair or optimal, with a coloured bar showing where it
   falls in its healthy range (WHO for BMI, Janssen 2004 for skeletal muscle, Xiaomi's tables for
   the rest).
-- **Several people.** Each weigh-in goes to the person whose last weight is closest.
+- **Several people.** Each weigh-in goes to the person whose last weight is closest. This needs a
+  scale that measures impedance: the **People** form appears only then.
 - **Trends.** 7-reading averages, this week's average next to last week's, weekly rate of change,
   a goal weight with projected date, and daily calorie needs from an activity level (FAO/WHO/UNU
   2004).
@@ -90,14 +92,17 @@ in System Settings → Privacy & Security → Bluetooth.
 ## First use
 
 1. Open Scale Log. In its small window click **Open Dashboard**.
-2. Under **People**, add everyone who uses the scale: name, height, birth month, sex and a rough
-   current weight. Weigh-ins are matched to people by weight, within 6 kg. Name yourself `me` and
-   the app talks to you as "you" ("Your results", "Time to weigh in").
-3. Step on the scale and stand still until the number stops blinking. On the Mi Body Composition
+2. Step on the scale and stand still until the number stops blinking. On the Mi Body Composition
    Scale 2 stand **barefoot**, so it can measure impedance; on the Mi Smart Scale 2 socks are fine.
+3. With the Mi Smart Scale 2 that's all: there is nothing to fill in, and the dashboard shows your
+   weight history.
+4. With the Mi Body Composition Scale 2 a **People** form appears at the bottom of the dashboard after
+   the first weigh-in with impedance. Add everyone who uses the scale: name, height, birth month, sex
+   and a rough current weight. Weigh-ins are matched to people by weight, within 6 kg. Name yourself
+   `me` and the app talks to you as "you" ("Your results", "Time to weigh in").
 
-Adding people is optional: without them Scale Log is a plain log and every weigh-in is saved with
-the person `other`.
+Adding people is optional: without them the dashboard shows weight only, and every weigh-in is saved
+with the person `other`. Once people are added, it leaves those weigh-ins out.
 
 You can close the window: Scale Log keeps listening. To see it again, open Scale Log again from
 Finder or Spotlight. To stop the app, click **Quit Scale Log** in that window.

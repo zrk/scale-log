@@ -172,6 +172,7 @@ tr.pick{cursor:pointer}tr.pick:hover{background:var(--wash)}
 .results.show>div{opacity:1;transform:none}
 .results>div:nth-child(2){transition-delay:.1s}.results>div:nth-child(3){transition-delay:.2s}.results>div:nth-child(4){transition-delay:.3s}
 .results .k{font-size:12px;color:var(--text-secondary)}
+.no-people .results>div:only-child{grid-column:1/-1}
 .results>div.lv-grid{grid-column:1/-1;border:0;padding:0;text-align:center}
 .results>div.lv-grid svg{margin:0 auto}
 .results .v{font-size:22px;font-weight:600;margin:2px 0}
@@ -219,7 +220,7 @@ tr.edrow td{background:var(--wash)}
 body.pdf .pdfhead{display:block}
 body.pdf .viz-root{padding:16px;max-width:none;min-height:0}
 body.pdf #people-card,body.pdf .filters,body.pdf .ctl,body.pdf #compare,body.pdf .live,body.pdf .toast,body.pdf .tip,body.pdf .note-cell button,
-body.pdf #recent .note,body.pdf #recent th:nth-child(2),body.pdf #recent td:nth-child(2),body.pdf #recent th:nth-child(6),body.pdf #recent td:nth-child(6),
+body.pdf #recent .note,body.pdf :not(.no-people)>#recent th:nth-child(2),body.pdf :not(.no-people)>#recent td:nth-child(2),body.pdf #recent th:nth-child(6),body.pdf #recent td:nth-child(6),
 body.pdf #waist th:last-child,body.pdf #waist td:last-child{display:none!important}
 body.pdf .tiles{grid-template-columns:1fr 1fr;gap:8px}
 body.pdf .tile{padding:10px 12px}
@@ -229,7 +230,11 @@ body.pdf .mini .v{font-size:19px}
 body.pdf .card{padding:12px;break-inside:avoid}
 body.pdf table{font-size:12px}
 body.pdf th,body.pdf td{padding:5px 4px}
-.no-people #tiles,.no-people #trend,.no-people #compare,.no-people #charts,.no-people #waist,.no-people #recent,.no-people #people,.no-people #range,.no-people #when,.no-people #export{display:none}
+/* no people saved: only what weight alone can show; the second line is BMI, body fat % and how things are calculated */
+.no-people #people,.no-people #compare,.no-people #waist,#people-card:empty,
+.no-people #recent :is(th,td):nth-child(3),.no-people #recent :is(th,td):nth-child(4),.no-people #people-card+.card,
+.no-people :is(.spark,.csum,#charts .note,#trend .note),.no-people .card:has(>.empty),
+.no-weighins>:not(h1,#tiles,.toast,.live){display:none}
 .welcome{font-size:15px;margin:6px 0 4px}
 @media (prefers-reduced-motion:reduce){.live *{animation:none!important;transition:none!important}}
 </style></head>
@@ -314,11 +319,17 @@ if(!TRANSLATIONS[LANG])LANG="en";
 const PACK=()=>TRANSLATIONS[LANG]||{}, STR=()=>PACK().strings||{};
 const loc=()=>PACK()._locale||undefined;   // English: the Mac's own date format
 function Tr(s,v={}){const r=STR()[s]!=null?STR()[s]:s;return r.replace(/\{(\w+)\}/g,(_,k)=>v[k]??"")}
+const WEIGHT_ONLY={"Body composition":"Weight",   // what these texts become while no people are saved
+ "sub":"Each dot is one weigh-in. The line is the average of the last 7, which smooths out normal day-to-day ups and downs.",
+ "recent.note":"Latest 20 in the selected range. Use Note to tag a weigh-in or leave it out of trends, and the bin to delete it."};
+function staticText(e){const k=e.dataset.t||e.dataset.en,w=!PROFILES.length&&WEIGHT_ONLY[k];
+ return w?Tr(w):STR()[k]!=null?STR()[k]:e.dataset.en}
+const pageTitle=()=>PROFILES.length?"Body composition":Tr("Weight");
 function applyStatic(){document.documentElement.lang=LANG;
  const b=document.getElementById("built");if(b){if(!b.dataset.iso)b.dataset.iso=b.textContent;
   const ms=Date.parse(b.dataset.iso);if(!isNaN(ms))b.textContent=fmtDT(ms)}
- document.querySelectorAll("[data-t]").forEach(e=>{if(e.dataset.en==null)e.dataset.en=e.innerHTML;
-  const k=e.dataset.t||e.dataset.en;e.innerHTML=STR()[k]!=null?STR()[k]:e.dataset.en});
+ document.title=pageTitle();
+ document.querySelectorAll("[data-t]").forEach(e=>{if(e.dataset.en==null)e.dataset.en=e.innerHTML;e.innerHTML=staticText(e)});
  const z=document.getElementById("tzname");if(z){const off=new Intl.DateTimeFormat("en-GB",{timeZone:TZ,timeZoneName:"short"}).formatToParts(Date.now()).find(x=>x.type==="timeZoneName");
   z.textContent=TZ.replace(/_/g," ")+(off?" ("+off.value+")":"")}}
 function decimals(n){   // for languages that write 77,25: rewrite decimal points in visible text
@@ -421,8 +432,9 @@ const METRICS=[["weight","Weight","kg",1,"Every weigh-in, with or without socks.
  ["visceral_fat","Visceral fat","level",0,"Fat around the organs in the belly, as a level from 1 to 50 (Zepp Life's formula, from weight, height, age and sex). Under 10 is normal, 10–14 high, 15 or more very high."],
  ["body_score","Body score","points",0,"Mi Fit's overall score out of 100: points are taken off for each measure outside its healthy range. Only weigh-ins from this app, so it starts with your next ones."],
  ["tbw_pct","Body water","%",1,"Share of your weight that is water, from impedance, height and weight (Sun 2003). It drops after exercise or a sauna and rises after drinking."]];
-let person=PEOPLE[0]||null, range="1W", when="any", editing=null;
-const hasImpedance=p=>DATA.some(d=>(p==null||d.p===p)&&(d.impedance||d.smm_kg!=null));  // no person: anyone's
+let person=PEOPLE[0]||null, range=PROFILES.length?"1W":"All", when="any", editing=null;
+const isOf=(d,p=person)=>!PROFILES.length||d.p===p;   // no people saved: every weigh-in counts, also one of a person removed since
+const hasImpedance=p=>DATA.some(d=>(p==null||isOf(d,p))&&(d.impedance||d.smm_kg!=null));  // no person: anyone's
 const WHEN=[["any","Any time"],["morning","Mornings"]];
 const $=s=>document.querySelector(s), el=(t,a={},...c)=>{const e=document.createElementNS(
  ["svg","line","circle","path","text","rect","g","defs","linearGradient","stop"].includes(t)?"http://www.w3.org/2000/svg":"http://www.w3.org/1999/xhtml",t);
@@ -432,6 +444,7 @@ const fmtD=ms=>new Date(ms).toLocaleDateString(loc(),{day:"numeric",month:"short
 const HM=new Intl.DateTimeFormat("en-GB",{hour:"2-digit",minute:"2-digit",hourCycle:"h23",timeZone:TZ});
 const YMD=new Intl.DateTimeFormat("en-CA",{year:"numeric",month:"2-digit",day:"2-digit",timeZone:TZ});
 const fmtDT=ms=>fmtD(ms)+" "+HM.format(ms), hourOf=ms=>+HM.format(ms).slice(0,2), dayOf=ms=>YMD.format(ms);
+const daysBetween=(a,b)=>(Date.parse(dayOf(b))-Date.parse(dayOf(a)))/DAY;   // calendar days, also when the clocks change
 const profOf=name=>PROFILES.find(x=>x.name===name);
 
 // ---- saving: the app passes edits to its data folder; a plain browser can only show them ----
@@ -450,12 +463,14 @@ function setNote(d,n){const k=keyOf(d);const empty=!n.exclude&&!(n.tags||[]).len
 function seg(id,items,cur,set){const s=$(id);s.replaceChildren();for(const [v,label] of items){
  const b=el("button",{"aria-pressed":v===cur});b.textContent=label;b.onclick=()=>{set(v);render()};s.append(b)}}
 
-function rows(min=0){let all=DATA.filter(d=>d.p===person);if(when==="morning")all=all.filter(d=>hourOf(T(d.t))<12);
+function rows(min=0){let all=DATA.filter(d=>isOf(d));if(when==="morning")all=all.filter(d=>hourOf(T(d.t))<12);
  const r=rangeOf()[1]&&Math.max(rangeOf()[1],min);   // min: at least this many days, whatever the range
  if(!r||!all.length)return all;const end=T(all[all.length-1].t);return all.filter(d=>T(d.t)>=end-r*DAY)}
 
+const tooShort=v=>!PROFILES.length&&T(v[v.length-1].t)-T(v[0].t)<7*DAY;   // within a week a change is mostly food and water
+const changeLabel=()=>PROFILES.length?rangePhrase():Tr("Change, {r}",{r:rangePhrase()});
 function delta(rs,key){// change of the 7-reading average across the range
- const v=rs.filter(d=>d[key]!=null&&!excluded(d));if(v.length<4)return null;const n=Math.min(7,Math.floor(v.length/2));
+ const v=rs.filter(d=>d[key]!=null&&!excluded(d));if(v.length<4||tooShort(v))return null;const n=Math.min(7,Math.floor(v.length/2));
  const m=a=>a.reduce((s,d)=>s+d[key],0)/a.length;return m(v.slice(-n))-m(v.slice(0,n))}
 
 // ---- report: body score, then each measure against its healthy range, grouped like a check-up ----
@@ -526,7 +541,7 @@ function areaFill(svg,c,top){   // fill for the area under a line: a fading grad
 function spark(rs,key,c){   // the 7-reading average of key across the range, as a filled line
  const pts=rs.filter(d=>d[key]!=null).map(d=>({x:T(d.t),y:d[key],ex:excluded(d)}));if(pts.length<2)return null;
  const roll=rolling(pts).filter((q,i)=>!pts[i].ex);if(roll.length<2)return null;
- const W=PDF?360:600,H=64,x0=roll[0][0],x1=Math.max(roll[roll.length-1][0],x0+DAY);
+ const W=PDF?360:600,H=64,x0=roll[0][0],x1=Math.max(roll[roll.length-1][0],x0+minSpan());
  let y0=Math.min(...roll.map(q=>q[1])),y1=Math.max(...roll.map(q=>q[1]));const pad=Math.max((y1-y0)*.15,.3);y0-=pad;y1+=pad;
  const sx=x=>(x-x0)/(x1-x0)*W,sy=y=>4+(1-(y-y0)/(y1-y0))*(H-8);
  const svg=el("svg",{viewBox:`0 0 ${W} ${H}`,preserveAspectRatio:"none",role:"img","aria-label":Tr("{x} over time",{x:Tr("Weight")})});svg.style.height=H+"px";
@@ -541,7 +556,7 @@ function tiles(rs){const box=$("#tiles");box.replaceChildren();if(!rs.length)ret
  const last=rs[rs.length-1],p=profOf(person);
  const lz=[...rs].reverse().find(d=>d.smm_kg!=null),zw=lz&&lz!==last?fmtD(T(lz.t)):"";
  const ls=[...rs].reverse().find(d=>d.body_score!=null);
- const rl=rangePhrase();
+ const rl=changeLabel();
  // hero
  const hero=el("div",{class:"card hero"+(ls?"":" noscore")});
  if(ls){const c=scoreColor(ls.body_score);hero.style.setProperty("--hc",c);const col=el("div");col.append(scoreRing(ls.body_score,c));
@@ -600,7 +615,7 @@ function tiles(rs){const box=$("#tiles");box.replaceChildren();if(!rs.length)ret
 const CMP={a:null,b:null,next:"a"};
 let cmpDiff=(()=>{try{return localStorage.getItem("cmpOnlyDiff")!=="0"}catch(e){return true}})();   // show only rows that changed
 const keyOf=d=>d.t+"|"+d.p;
-function pick(d){CMP[CMP.next]=keyOf(d);CMP.next=CMP.next==="a"?"b":"a";render();
+function pick(d){if(!PROFILES.length)return;CMP[CMP.next]=keyOf(d);CMP.next=CMP.next==="a"?"b":"a";render();
  // On touch the table is the only place to pick, and the compare card sits right under it: stay on the table
  // until both are picked.
  if(!TOUCH||CMP.next==="a")$("#compare").scrollIntoView({behavior:"smooth",block:"nearest"})}
@@ -722,6 +737,14 @@ function rolling(pts,n=7){const win=[];   // average of the last n readings that
  return pts.map(p=>{if(!p.ex){win.push(p.y);if(win.length>n)win.shift()}
   return [p.x,win.length?win.reduce((a,b)=>a+b,0)/win.length:p.y]})}
 
+const oneSource=pts=>!PROFILES.length&&pts.every(p=>p.d.s==="logger");
+const dotKinds=pts=>oneSource(pts)?[["Weigh-in",true]]:[["Zepp history",false],["Scale Log app",true]];
+const dotSource=(d,pts)=>oneSource(pts)?"":"  "+(d.s==="logger"?Tr("Scale Log app"):"Zepp");
+const canPick=()=>!TOUCH&&PROFILES.length;
+const minSpan=()=>PROFILES.length?DAY:1e3;   // the weight page starts with a few weigh-ins on one day: let them fill the chart
+function tickText(ms,x0,x1){const day=t=>new Date(t).toLocaleDateString(loc(),{day:"numeric",month:"short",timeZone:TZ});
+ if(PROFILES.length)return day(ms);
+ const f=x1-x0<DAY?t=>HM.format(t):day;return ms>x0&&f(ms-(x1-x0)/4)===f(ms)?"":f(ms)}
 function chart(rs,[key,title,unit,dec,explain]){
  const pts=rs.filter(d=>d[key]!=null).map(d=>({x:T(d.t),y:d[key],d,ex:excluded(d)}));
  const goal=key==="weight"&&profOf(person)?profOf(person).goal_weight:null;
@@ -735,7 +758,7 @@ function chart(rs,[key,title,unit,dec,explain]){
  const ln=el("span");const lv=el("svg",{width:16,height:12,viewBox:"0 0 16 12"});lv.style.width="16px";
  lv.append(el("line",{x1:1,y1:6,x2:15,y2:6,stroke:mc,"stroke-width":2.5,"stroke-linecap":"round"}));
  ln.append(lv,document.createTextNode(Tr("7-reading average")));
- lg.append(key2(mc,Tr("Zepp history")),key2(mc,Tr("Scale Log app"),true),ln);
+ lg.append(...dotKinds(pts).map(([t,ring])=>key2(mc,Tr(t),ring)),ln);
  {const lp=pts[pts.length-1],dl=delta(rs,key),sm=el("div",{class:"csum"}),fig=(k,v,u,c)=>{const d=el("div"),b=el("b");b.textContent=v;
    if(u){const x=el("small");x.textContent=" "+u;b.append(x)}if(c)b.style.setProperty("--c",c);d.append(b,document.createTextNode(k));sm.append(d)};
   fig(Tr("Latest")+" · "+fmtD(lp.x),lp.y.toFixed(key==="weight"?2:dec),Tr(unit),mc);
@@ -751,7 +774,7 @@ function chart(rs,[key,title,unit,dec,explain]){
   s.append(v,document.createTextNode(Tr("goal {g} kg",{g:goal})));lg.append(s)}
  card.append(lg);
  const W=CHW(),H=230,L=44,R=12,Tp=10,B=26;
- let x0=pts[0].x,x1=pts[pts.length-1].x;if(x1-x0<DAY)x1=x0+DAY;
+ let x0=pts[0].x,x1=pts[pts.length-1].x;if(x1-x0<minSpan())x1=x0+minSpan();
  let y0=Math.min(...pts.map(p=>p.y)),y1=Math.max(...pts.map(p=>p.y));
  if(goal&&Math.abs(goal-(y0+y1)/2)<15){y0=Math.min(y0,goal);y1=Math.max(y1,goal)}  // show the goal unless it's far off
  const pad=Math.max((y1-y0)*.12,.5);y0-=pad;y1+=pad;
@@ -766,7 +789,7 @@ function chart(rs,[key,title,unit,dec,explain]){
   for(;d.getTime()<=x1;d.setUTCMonth(d.getUTCMonth()+mstep)){if(mstep>1&&d.getUTCMonth()%mstep)continue;const x=sx(d.getTime());
    const t=el("text",{x,y:H-8,"text-anchor":"middle"});t.textContent=d.toLocaleDateString(loc(),{month:"short",year:"2-digit",timeZone:TZ});svg.append(t)}}
  else{for(let i=0;i<=4;i++){const ms=x0+(x1-x0)*i/4;const t=el("text",{x:sx(ms),y:H-8,"text-anchor":i==0?"start":i==4?"end":"middle"});
-   t.textContent=new Date(ms).toLocaleDateString(loc(),{day:"numeric",month:"short",timeZone:TZ});svg.append(t)}}
+   t.textContent=tickText(ms,x0,x1);svg.append(t)}}
  for(const [k,lab] of [[CMP.a,"A"],[CMP.b,"B"]]){const p=pts.find(q=>keyOf(q.d)===k);if(!p)continue;
   svg.append(el("line",{x1:sx(p.x),x2:sx(p.x),y1:Tp+14,y2:H-B,stroke:"var(--text-secondary)","stroke-dasharray":"3 3"}));
   const tx=el("text",{x:sx(p.x),y:Tp+8,"text-anchor":"middle","font-weight":700});tx.style.fill="var(--text-primary)";tx.textContent=lab;svg.append(tx)}
@@ -785,7 +808,7 @@ function chart(rs,[key,title,unit,dec,explain]){
  const show=i=>{const p=pts[i],q=roll[i];cross.setAttribute("x1",sx(p.x));cross.setAttribute("x2",sx(p.x));cross.setAttribute("visibility","visible");
   dot.setAttribute("cx",sx(p.x));dot.setAttribute("cy",sy(p.y));dot.setAttribute("visibility","visible");
   tip.replaceChildren();const a=el("div");const b=el("b");b.textContent=p.y.toFixed(key==="weight"?2:dec)+" "+Tr(unit);
-  a.append(b,document.createTextNode("  "+(p.d.s==="logger"?Tr("Scale Log app"):"Zepp")));
+  a.append(b,document.createTextNode(dotSource(p.d,pts)));
   const c=el("div",{class:"l"});c.textContent=Tr("Average")+" "+q[1].toFixed(dec)+" "+Tr(unit);
   const e=el("div",{class:"l"});e.textContent=fmtDT(p.x);tip.append(a,c,e);
   const nt=noteText(noteOf(p.d));if(nt||p.ex){const n=el("div",{class:"l"});n.textContent=(p.ex?Tr("Left out of trends"):"")+(p.ex&&nt?" · ":"")+nt;tip.append(n)}
@@ -800,7 +823,7 @@ function chart(rs,[key,title,unit,dec,explain]){
  const at=ev=>{const r=svg.getBoundingClientRect(),i=near((ev.clientX-r.left)/r.width*W);if(i!==cur||tip.style.display!=="block"){cur=i;show(cur)}};
  // Mouse: hover reads, click picks a compare point. Touch: tap or drag sideways to read (the readout stays until
  // you tap elsewhere), swipe up or down to scroll the page; touch never picks.
- if(!TOUCH){hit.style.cursor="pointer";hit.addEventListener("click",ev=>{if(ev.pointerType!=="touch")pick(pts[cur].d)})}
+ if(canPick()){hit.style.cursor="pointer";hit.addEventListener("click",ev=>{if(ev.pointerType!=="touch")pick(pts[cur].d)})}
  hit.addEventListener("keydown",ev=>{if(ev.key==="Enter")pick(pts[cur].d)});
  hit.addEventListener("pointerdown",at);hit.addEventListener("pointermove",at);
  function hide(){tip.style.display="none";cross.setAttribute("visibility","hidden");dot.setAttribute("visibility","hidden");if(tipHide===hide)tipHide=null}
@@ -830,8 +853,9 @@ function deleteWeighin(d){const k=keyOf(d);
  delete NOTES[k];if(CMP.a===k)CMP.a=null;if(CMP.b===k)CMP.b=null;
  if(BRIDGE){BRIDGE.postMessage({action:"deleteWeighin",t:d.t,p:d.p});toast(Tr("Deleted"))}
  else toast(Tr("Opened outside the Scale Log app: this change shows now but isn't saved."))}
+const rowLook=d=>{const ex=excluded(d)?" ex":"";return PROFILES.length?{class:"pick"+ex,tabindex:0}:{class:ex}};
 function table(rs){const tb=$("#tbody");tb.replaceChildren();const f=(v,d)=>v==null?"–":v.toFixed(d);
- for(const d of rs.slice(-20).reverse()){const tr=el("tr",{class:"pick"+(excluded(d)?" ex":""),tabindex:0});
+ for(const d of rs.slice(-20).reverse()){const tr=el("tr",rowLook(d));
   tr.onclick=()=>pick(d);tr.onkeydown=e=>{if(e.key==="Enter")pick(d)};
   const tag=keyOf(d)===CMP.a?"A":keyOf(d)===CMP.b?"B":"";
   for(const [v,cls] of [[fmtDT(T(d.t)),"",tag],[f(d.weight,2),"n"],[f(d.bmi,1),"n"],
@@ -854,10 +878,15 @@ function mini(k,v,unit,e){const c=el("div"),a=el("div",{class:"k"}),b=el("div",{
  a.textContent=k;b.textContent=v;if(unit){const u=el("small");u.textContent=" "+unit;b.append(u)}x.textContent=e;c.append(a,b,x);return c}
 function fitLine(ps){const n=ps.length,mx=ps.reduce((s,q)=>s+q[0],0)/n,my=ps.reduce((s,q)=>s+q[1],0)/n;
  let sxy=0,sxx=0;for(const [x,y] of ps){sxy+=(x-mx)*(y-my);sxx+=(x-mx)**2}const b=sxx?sxy/sxx:0;return {b,a:my-b*mx}}
+function trendHead(){const h=el("h2"),all=PROFILES.length;
+ h.append(all?icon("flame","var(--red)","ico cicon"):icon("weight","var(--blue)","ico cicon"),document.createTextNode(Tr(all?"Trend and calories":"Trend")));return h}
+function lastMini(every){if(!PROFILES.length)return "";   // the big card at the top already says when
+ const lastAll=every[every.length-1],ago=daysBetween(T(lastAll.t),Date.now());
+ return mini(Tr("Last weigh-in"),ago<1?Tr("today"):ago===1?Tr("yesterday"):Tr("{n} days ago",{n:ago}),"",fmtDT(T(lastAll.t)))}
 function trend(){
  const box=$("#trend");box.replaceChildren();const p=profOf(person);
- const h=el("h2");h.append(icon("flame","var(--red)","ico cicon"),document.createTextNode(Tr("Trend and calories")));box.append(h);if(!p)return;
- const every=DATA.filter(d=>d.p===person);
+ box.append(trendHead());if(!p&&PROFILES.length)return;
+ const every=DATA.filter(d=>isOf(d));
  let use=every.filter(d=>d.weight!=null&&!excluded(d));if(when==="morning")use=use.filter(d=>hourOf(T(d.t))<12);
  if(!use.length){const e=el("div",{class:"empty"});e.textContent=Tr("No weigh-ins yet");box.append(e);return}
  const last=use[use.length-1],end=T(last.t),win=use.filter(d=>T(d.t)>=end-28*DAY);
@@ -866,8 +895,7 @@ function trend(){
  const n=el("div",{class:"note"});n.textContent=Tr("Uses the 4 weeks up to {d}{m}, without readings you left out. A steady loss of 0.25–1 kg a week is the range usually advised.",
   {d:fmtD(end),m:when==="morning"?Tr(", mornings only"):""});box.append(n);
  const g=el("div",{class:"mini"});box.append(g);
- const lastAll=every[every.length-1],ago=Math.floor((Date.now()-T(lastAll.t))/DAY);
- g.append(mini(Tr("Last weigh-in"),ago<1?Tr("today"):ago===1?Tr("yesterday"):Tr("{n} days ago",{n:ago}),"",fmtDT(T(lastAll.t))));
+ g.append(lastMini(every));
  const wk=e=>{const by=new Map();for(const d of use){const t=T(d.t);if(t>e-7*DAY&&t<=e){const k=dayOf(t);by.set(k,[...(by.get(k)||[]),d.weight])}}
   const v=[...by.values()].map(x=>x.reduce((s,y)=>s+y)/x.length);return v.length?{avg:v.reduce((s,y)=>s+y)/v.length,n:v.length,e}:null};   // one value per day, then their mean
  const today=Date.now(),tw=wk(today),older=use.filter(d=>T(d.t)<=today-7*DAY);
@@ -878,6 +906,7 @@ function trend(){
   Tr("{c} kg vs the 7 days up to {d} ({p} kg), the latest with weigh-ins. Days weighed: {n} vs {m}.",{c:signed(tw.avg-lw.avg,1),d:fmtD(lw.e),p:lw.avg.toFixed(1),n:tw.n,m:lw.n})));
  g.append(mini(Tr("Rate, last 4 weeks"),rate==null?"–":signed(rate,2),rate==null?"":Tr("kg/week"),
   rate==null?Tr("Needs 4 weigh-ins spread over at least 10 days"):Tr("{n} weigh-ins, {a} to {b}",{n:win.length,a:fmtD(T(win[0].t)),b:fmtD(end)})));
+ if(!p)return;
  const goal=p.goal_weight;let gtxt=Tr("Set one below to see when you'd reach it");
  if(goal){const diff=goal-now,k=Math.abs(diff).toFixed(1);
   if(Math.abs(diff)<.3)gtxt=Tr("You're there");
@@ -909,10 +938,11 @@ function trend(){
 // ---- weekly pattern: each day's weight against the four weeks around it, averaged per weekday ----
 const WDI={Mon:0,Tue:1,Wed:2,Thu:3,Fri:4,Sat:5,Sun:6}, WDF=new Intl.DateTimeFormat("en-US",{weekday:"short",timeZone:TZ});
 const wdName=(i,style)=>new Intl.DateTimeFormat(loc(),{weekday:style,timeZone:"UTC"}).format(Date.UTC(2024,0,1+i));   // 1 Jan 2024 was a Monday
+const weekNote=long=>PROFILES.length?long:"How much heavier or lighter you usually are on each day of the week. The small number is how many days each bar is based on.";
 function weekly(){
  const box=$("#week");box.replaceChildren();
  const h=el("h2");h.append(icon("calendar","var(--blue)","ico cicon"),document.createTextNode(Tr("Weekly pattern")));box.append(h);
- const n=el("div",{class:"note"});n.textContent=Tr("How far each weekday usually sits above or below your trend. Each day's weight is compared with your average over the two weeks before and after it, so a steady loss or gain doesn't tilt the result. Uses the selected range (at least the past 3 months), without readings you left out; the small number is how many days each bar is based on.");box.append(n);
+ const n=el("div",{class:"note"});n.textContent=Tr(weekNote("How far each weekday usually sits above or below your trend. Each day's weight is compared with your average over the two weeks before and after it, so a steady loss or gain doesn't tilt the result. Uses the selected range (at least the past 3 months), without readings you left out; the small number is how many days each bar is based on."));box.append(n);
  const by=new Map();for(const d of rows(91)){if(d.weight==null||excluded(d))continue;const ms=T(d.t),k=dayOf(ms);   // one value per day
   if(!by.has(k))by.set(k,{ms,wd:WDI[WDF.format(ms)],ws:[]});by.get(k).ws.push(d.weight)}
  const ds=[...by.values()].map(x=>({ms:x.ms,wd:x.wd,w:x.ws.reduce((a,b)=>a+b)/x.ws.length}));
@@ -1000,22 +1030,35 @@ function waist(){
     save({action:"deleteMeasurement",date:m.date,person});render()};dt.append(db);tr.append(dt);tb.append(tr)}
   t.append(tb);box.append(t)}}
 
+function offerMornings(){const early=DATA.filter(d=>d.weight!=null&&!excluded(d)).map(d=>hourOf(T(d.t))<12);
+ const on=PROFILES.length||early.includes(true)&&early.includes(false);
+ if(!on)when="any";$("#when").style.display=on?"":"none"}
 function render(){seg("#people",PEOPLE.map(p=>[p,p==="me"?Tr("Me"):p]),person,v=>{person=v;CMP.a=CMP.b=null;CMP.next="a"});
  const rsel=$("#range select");rsel.replaceChildren(...RANGES.map(([v,,l])=>{const o=el("option",{value:v});o.textContent=Tr(l);o.selected=v===range;return o}));
  rsel.onchange=()=>{range=rsel.value;render()};
- seg("#when",WHEN.map(([v,l])=>[v,Tr(l)]),when,v=>when=v);
+ offerMornings();seg("#when",WHEN.map(([v,l])=>[v,Tr(l)]),when,v=>when=v);
  $("#lang").style.display=Object.keys(TRANSLATIONS).length?"":"none";
  seg("#lang",[["en","English"],...Object.entries(TRANSLATIONS).map(([k,v])=>[k,v._name||k])],LANG,v=>{LANG=v;try{localStorage.setItem("lang",v)}catch(e){}
   if(BRIDGE)BRIDGE.postMessage({action:"setSettings",lang:v});applyStatic()});
- const rs=rows();tiles(rs);trend();if(!PDF)compare();
- if(PDF)$("#pdfhead").textContent=(person==="me"?Tr("Me"):person)+" · "+rangePhrase()+
+ const rs=rows();tiles(rs);trend();if(!PDF&&PROFILES.length)compare();
+ if(PDF)$("#pdfhead").textContent=pdfName()+rangePhrase()+
   (when==="morning"?Tr(", mornings only"):"")+" · "+Tr("exported {d}",{d:fmtDT(Date.now())});const c=$("#charts");
+ c.replaceChildren(...chartCards(rs));weekly();waist();table(rs);noPeople()}
+const pdfName=()=>!PROFILES.length?"":(person==="me"?Tr("Me"):person)+" · ";
+function chartCards(rs){if(!PROFILES.length)return [chart(rs,METRICS[0])];
  const drawn=METRICS.filter(([k])=>k==="weight"||hasImpedance(person)||DATA.some(d=>d.p===person&&d[k]!=null));
- c.replaceChildren(bodyChart(rs),...drawn.map(m=>chart(rs,m)));
- weekly();waist();table(rs);peopleCard();document.querySelector(".viz-root").classList.toggle("no-people",!PROFILES.length)}
+ return [bodyChart(rs),...drawn.map(m=>chart(rs,m))]}
+function noPeople(){const none=!PROFILES.length,empty=none&&!DATA.length,root=$(".viz-root");
+ root.classList.toggle("no-people",none);root.classList.toggle("no-weighins",empty);
+ if(empty)$("#tiles").textContent=Tr("No weigh-ins yet. Step on the scale.");
+ if(none&&!hasImpedance())$("#people-card").replaceChildren();else peopleCard()}
 
 // ---- people: profiles the formulas need, and the weight used to tell people apart ----
 let editingPerson=null;
+function addName(name){if(PEOPLE[0]==="other"){PEOPLE.length=0;person=null;applyStatic()}   // the first person: the full page, about them
+ if(!PEOPLE.includes(name))PEOPLE.push(name);if(!person)person=name}
+function lastRemoved(){PEOPLE.splice(0,PEOPLE.length,"other");person="other";CMP.a=CMP.b=null;applyStatic();   // as if opened with no people saved
+ for(const d of DATA){delete d.smm_kg;delete d.body_score}}
 function peopleCard(){
  const box=$("#people-card");box.replaceChildren();const h=el("h2");h.textContent=Tr("People");box.append(h);
  if(!PROFILES.length){const w=el("div",{class:"welcome"});w.textContent=Tr("Welcome! Add everyone who uses the scale, then step on it barefoot.");box.append(w)}
@@ -1027,14 +1070,14 @@ function peopleCard(){
     const e=el("td",c?{class:c}:{});e.textContent=v;tr.append(e)}
    const a=el("td");a.style.textAlign="right";const eb=el("button",{class:"btn small"});eb.textContent=Tr("Edit");eb.onclick=()=>{editingPerson=p.name;render()};
    const rb=el("button",{class:"btn small"});rb.textContent=Tr("Remove");rb.style.marginLeft="6px";
-   rb.onclick=()=>{if(!confirm(Tr("Remove {n}? Their weigh-ins stay in the data files but won't show until a person with this name is added again.",{n:p.name})))return;
-    save({action:"deletePerson",name:p.name});PROFILES.splice(PROFILES.indexOf(p),1);render()};
+   rb.onclick=()=>{if(!confirm(Tr(PROFILES.length===1?"Remove {n}? The dashboard will then show all weigh-ins, by weight alone.":"Remove {n}? Their weigh-ins stay in the data files but won't show until a person with this name is added again.",{n:p.name})))return;
+    save({action:"deletePerson",name:p.name});PROFILES.splice(PROFILES.indexOf(p),1);if(!PROFILES.length)lastRemoved();render()};
    a.append(eb,rb);tr.append(a);tb.append(tr)}
   t.append(tb);box.append(t)}
  const cur=PROFILES.find(p=>p.name===editingPerson);
  const f=el("div",{class:"ctl"});const field=(lab,attrs)=>{const l=el("label");l.textContent=Tr(lab);const i=el(attrs.tag||"input",attrs.tag?{}:attrs);l.append(i);f.append(l);return i};
  const ni=field("Name",{type:"text",maxlength:"30"}),hi=field("Height cm",{type:"number",min:"100",max:"230",step:"0.5"}),
-  bi=field("Born",{type:"month",max:dayOf(Date.now()).slice(0,7)}),si=field("Sex",{tag:"select"}),wi=field("Weight kg",{type:"number",min:"20",max:"250",step:"0.1"});
+  bi=field("Born",{type:"month",max:dayOf(Date.now()).slice(0,7),placeholder:Tr("YYYY-MM")}),si=field("Sex",{tag:"select"}),wi=field("Weight kg",{type:"number",min:"20",max:"250",step:"0.1"});
  for(const [v,l] of [["m","Male"],["f","Female"]]){const o=el("option",{value:v});o.textContent=Tr(l);si.append(o)}
  if(cur){ni.value=cur.name;ni.disabled=true;hi.value=cur.height;bi.value=cur.birth;si.value=cur.male?"m":"f";if(cur.last_weight!=null)wi.value=cur.last_weight}
  const sb=el("button",{class:"btn"});sb.textContent=Tr(cur?"Save changes":"Add person");f.append(sb);
@@ -1043,14 +1086,15 @@ function peopleCard(){
   if(!name||/[,"\n]/.test(name)||name==="other"||name==="deleted"){toast(Tr("Enter a name without commas or quotes"));return}
   if(!cur&&PROFILES.some(p=>p.name===name)){toast(Tr("There is already a person called {n}",{n:name}));return}
   if(!(height>=100&&height<=230)){toast(Tr("Enter a height between 100 and 230 cm"));return}
-  if(!/^(19|20)\d\d-(0[1-9]|1[0-2])$/.test(bi.value)){toast(Tr("Pick a birth month"));return}
+  if(!/^(19|20)\d\d-(0[1-9]|1[0-2])$/.test(bi.value)){toast(Tr("Enter the birth month as YYYY-MM, for example 1990-05"));return}
   if(!(w>=20&&w<=250)){toast(Tr("Enter a weight between 20 and 250 kg"));return}
   const prof={name,height,birth:bi.value,male:si.value==="m",last_weight:w};
   if(cur)Object.assign(cur,prof);else PROFILES.push(Object.assign(prof,{activity:null,goal_weight:null}));
-  if(!PEOPLE.includes(name))PEOPLE.push(name);if(!person)person=name;editingPerson=null;
+  addName(name);editingPerson=null;
   save(Object.assign({action:"setPerson"},prof));DATA.filter(d=>d.p===name).forEach(derive);render()};
  box.append(f)}
-$("#export").onclick=()=>{if(BRIDGE)BRIDGE.postMessage({action:"exportPDF",person,range,when,lang:LANG});
+// The person goes into the file name.
+$("#export").onclick=()=>{if(BRIDGE)BRIDGE.postMessage({action:"exportPDF",person:PROFILES.length?person:null,range,when,lang:LANG});
  else toast(Tr("PDF export works in the Scale Log app."))};
 if(PDF){document.body.classList.add("pdf");if(PEOPLE.includes(PDF.person))person=PDF.person;
  range=PDF.range||range;when=PDF.when||when;if(TRANSLATIONS[PDF.lang])LANG=PDF.lang}
@@ -1070,8 +1114,9 @@ function lvSteps(ph,row={}){const i=["weighing","measuring","done"].indexOf(ph);
  lv("steps").children[1].style.display=ph==="measuring"||row.impedance||hasImpedance(row.p)?"":"none";
  lv("steps").querySelectorAll("span").forEach((s,j)=>s.className=j<i?"ok":j===i?"cur":"")}
 function lvHide(){$("#live").classList.remove("on");LV.phase=null;clearTimeout(LV.hideT)}
-function lvPrev(row,key){const v=DATA.filter(d=>d.p===row.p&&d!==row&&d.t<row.t&&d[key]!=null);return v.length?v[v.length-1]:null}
-function lvAgo(a,b){const days=Math.floor((T(b)-T(a))/DAY);return days<1?Tr("earlier today"):days===1?Tr("yesterday"):Tr("{n} days ago",{n:days})}
+const lvWhose=p=>!PROFILES.length?"":p==="me"?Tr("Your results"):Tr("{n}’s results",{n:p});
+function lvPrev(row,key){const v=DATA.filter(d=>isOf(d,row.p)&&d!==row&&d.t<row.t&&d[key]!=null);return v.length?v[v.length-1]:null}
+function lvAgo(a,b){const days=daysBetween(T(a),T(b));return days<1?Tr("earlier today"):days===1?Tr("yesterday"):Tr("{n} days ago",{n:days})}
 function lvChange(row,key,unit,dec){const p=lvPrev(row,key);if(!p)return Tr("First measurement");
  const d=+(row[key]-p[key]).toFixed(dec);
  const a=lvAgo(p.t,row.t);return d===0?Tr("Same as last time ({a})",{a}):Tr("{d} since last time ({a})",{d:(d>0?"+":"−")+Math.abs(d).toFixed(dec)+(unit?" "+Tr(unit):""),a})}
@@ -1105,7 +1150,7 @@ window.scaleLive=function(ev){
   const r=derive(ev.row);if(!DATA.includes(r)&&!DATA.some(d=>d.t===r.t&&d.p===r.p))DATA.push(r);
   if(!PEOPLE.includes(r.p))PEOPLE.push(r.p);person=r.p;CMP.a=CMP.b=null;CMP.next="a";render();
   LV.target=r.weight;if(!LV.raf)LV.raf=requestAnimationFrame(lvTween);
-  lv("who").textContent=r.p==="me"?Tr("Your results"):Tr("{n}’s results",{n:r.p});
+  lv("who").textContent=lvWhose(r.p);
   lv("msg").textContent=Tr("Saved");
   const res=lv("res");res.replaceChildren(lvCard(Tr("Weight"),r.weight.toFixed(2)+" kg",lvChange(r,"weight","kg",2)));
   if(r.fat_pct!=null)res.append(

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Runs packets through the app's own --replay mode and checks the rows in weighins.csv and the notices.
+"""Runs packets through the app's own --replay mode and checks the rows in weighins.csv, the notices and what
+the open dashboard gets. Runs messages from the page through --apply and checks the data in dashboard.html.
 
   python3 app/test_replay.py [path to the ScaleLog binary]
 """
@@ -31,6 +32,7 @@ OFF_LATER = "a2b036b2070101031422"  # stepped off three minutes after settling
 ODD = "22b136b2070101031118"  # raw 14001, 70.005 kg
 ODD_OFF = "a2b136b2070101031122"
 OTHER = "22803eb2070101031218"  # 80.00 kg, a minute later
+HEAVIER = "22e038b2070101031218"  # 72.80 kg, a minute later
 LEFT_EARLY = ["02b036b207010102250a", "82c409b207010102250d"]
 POUNDS = "23b036b2070101031118"
 JIN = "32b036b2070101031118"
@@ -94,6 +96,47 @@ CASES = {
         ([], [[SETTLED, OFF]], [row(SETTLED)], []),
 }
 
+REMOVED = {**AGED_19, "person": "P9"}  # logged for somebody who isn't in profiles.json any more
+DELETED = {**AGED_61, "person": "deleted"}
+
+# name: (rows in weighins.csv, people in profiles.json, rows on the page, names on the page)
+PAGES = {
+    "without profiles.json the page gets every weigh-in except the deleted ones":
+        ([YESTERDAY, DELETED, REMOVED], None, [YESTERDAY, REMOVED], ["other"]),
+    "with an empty list of people the page gets every weigh-in except the deleted ones":
+        ([YESTERDAY, DELETED, REMOVED], [], [YESTERDAY, REMOVED], ["other"]),
+    "with people saved the page leaves out weigh-ins that matched nobody":
+        ([YESTERDAY, DELETED, {**AGED_19, "person": "me"}], [ME], [{**AGED_19, "person": "me"}], ["me"]),
+    "without weigh-ins the page gets no rows":
+        ([], None, [], ["other"]),
+}
+
+# name: (packets, people in profiles.json, the phase and the row or the weight in each event)
+EVENTS = {
+    "without people the open page gets the weigh-in itself":
+        ([SETTLED], None, [("done", {"p": "other", "weight": 70, "impedance": None})]),
+    "without people the open page gets the impedance too":
+        ([BODY_IMPEDANCE], None, [("done", {"p": "other", "weight": 70, "impedance": 500})]),
+    "with people the open page gets the weigh-in of the person":
+        ([SETTLED], [ME], [("done", {"p": "me", "weight": 70, "impedance": None})]),
+    "with people the open page hears that nobody matched":
+        ([OTHER], [ME], [("nomatch", {"weight": 80})]),
+    "without people the open page gets a second weigh-in made without stepping off":
+        ([SETTLED, OTHER], None, [("done", {"p": "other", "weight": 70}), ("done", {"p": "other", "weight": 80})]),
+    "with people a result on the open page stays until the person steps off":
+        ([SETTLED, HEAVIER], [ME], [("done", {"p": "me", "weight": 70})]),
+}
+
+# name: (message from the page, people in profiles.json, whether the open page loads again)
+EDITS = {
+    "removing the last person loads the open page again":
+        ({"action": "deletePerson", "name": "me"}, [ME], True),
+    "removing one of two people leaves the open page as it is":
+        ({"action": "deletePerson", "name": "me"}, [ME, {**ME, "name": "P9"}], False),
+    "a note without people leaves the open page as it is":
+        ({"action": "setNote", "key": "2024-03-05T08:09:10|other", "note": {"text": "late dinner"}}, None, False),
+}
+
 
 def seed(folder, rows, people):
     if people is not None:
@@ -105,12 +148,33 @@ def seed(folder, rows, people):
             out.writerows(rows)
 
 
-def replay(folder, packets):
+def run(folder, *arguments):
+    done = subprocess.run([BINARY, *arguments], env={**os.environ, "SCALELOG_DIR": str(folder)},
+                          check=True, capture_output=True, timeout=30, encoding="utf-8")
+    return done.stdout.splitlines()
+
+
+def replay(folder, packets, kind="notice"):
     file = Path(folder, "packets.txt")
     file.write_text("\n".join(packets) + "\n")
-    run = subprocess.run([BINARY, "--replay", file], env={**os.environ, "SCALELOG_DIR": str(folder)},
-                         check=True, capture_output=True, timeout=30, encoding="utf-8")
-    return run.stdout.splitlines()
+    return [line for line in run(folder, "--replay", file) if line.startswith(kind + "\t")]
+
+
+def build_page(folder, message):
+    """Applies a message from the page and returns the data in the dashboard built after it."""
+    run(folder, "--apply", json.dumps(message))
+    html = Path(folder, "dashboard.html").read_text(encoding="utf-8")
+    start = {name: html.index(f" {name}=") + len(name) + 2 for name in ("DATA", "PEOPLE", "NOTES")}
+    return {name: json.JSONDecoder().raw_decode(html, at)[0] for name, at in start.items()}
+
+
+def page_call(line):
+    """The event in the JavaScript that the app runs on the open dashboard."""
+    return json.loads(line.partition("scaleLive(")[2].removesuffix(")"))
+
+
+def page_time(row):
+    return row["scale_time"].replace(" ", "T")
 
 
 def notice(row, people):
@@ -157,13 +221,64 @@ class Replay(unittest.TestCase):
         self.assertEqual(notices, [])
         self.assertEqual(after, before)
 
+    def check_events(self, packets, people, expected):
+        with tempfile.TemporaryDirectory() as folder:
+            seed(folder, [], people)
+            events = [page_call(line) for line in replay(folder, packets, "event")]
+            rows = logged(Path(folder, "weighins.csv"))
+        self.assertEqual([e["phase"] for e in events], [phase for phase, _ in expected])
+        for event, (phase, data), saved in zip(events, expected, rows):
+            if phase == "done":  # the page finds a weigh-in again by its time
+                data = {**data, "t": page_time(saved), "s": "logger"}
+            got = event.get("row", event)
+            self.assertEqual({k: got[k] for k in data}, data)
 
-def add_case(name, case):
-    setattr(Replay, "test " + name, lambda self: self.check(*case))
+
+class Page(unittest.TestCase):
+    maxDiff = None
+
+    def check(self, rows, people, shown, names):
+        with tempfile.TemporaryDirectory() as folder:
+            seed(folder, rows, people)
+            log = Path(folder, "weighins.csv")
+            before = log.exists() and log.read_bytes()
+            page = build_page(folder, {})
+            after = log.exists() and log.read_bytes()
+        self.assertEqual([(d["t"], d["p"]) for d in page["DATA"]], [(page_time(r), r["person"]) for r in shown])
+        self.assertEqual(page["PEOPLE"], names)
+        self.assertEqual(after, before, "building the page changed weighins.csv")
+
+    def check_edit(self, message, people, loads_again):
+        with tempfile.TemporaryDirectory() as folder:
+            seed(folder, [YESTERDAY], people)
+            output = run(folder, "--apply", json.dumps(message))
+            built = Path(folder, "dashboard.html").exists()
+        self.assertEqual("page loads again" in output, loads_again)
+        self.assertTrue(built, "dashboard.html was not written")
+
+    def test_without_people_a_deleted_weighin_and_a_note_survive_a_rebuild(self):
+        note = {"tags": ["after food"], "text": "late dinner", "exclude": True}
+        key = page_time(AGED_61) + "|other"
+        with tempfile.TemporaryDirectory() as folder:
+            seed(folder, [YESTERDAY, AGED_61], None)
+            build_page(folder, {"action": "setNote", "key": key, "note": note})
+            build_page(folder, {"action": "deleteWeighin", "t": page_time(YESTERDAY), "p": "other"})
+            page = build_page(folder, {})
+            rows = logged(Path(folder, "weighins.csv"))
+        self.assertEqual([r["person"] for r in rows], ["deleted", "other"])
+        self.assertEqual([d["t"] for d in page["DATA"]], [page_time(AGED_61)])
+        self.assertEqual(page["NOTES"], {key: note})
 
 
-for case_name, case_data in CASES.items():
-    add_case(case_name, case_data)
+def add_cases(suite, check, cases):
+    for name, case in cases.items():
+        setattr(suite, "test " + name, lambda self, case=case: check(self, *case))
+
+
+add_cases(Replay, Replay.check, CASES)
+add_cases(Replay, Replay.check_events, EVENTS)
+add_cases(Page, Page.check, PAGES)
+add_cases(Page, Page.check_edit, EDITS)
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

@@ -155,6 +155,16 @@ func weighinNotice(_ row: [String: String], people: Bool) -> (title: String, bod
     return (people ? "\(row["person"] ?? ""): \(weight)" : weight, T("Weigh-in saved"))
 }
 
+/// What the open dashboard gets about a logged weigh-in.
+func weighinEvent(_ row: [String: String], people: Bool) -> [String: Any] {
+    if people && row["person"] == "other" {   // matches no one: say so
+        return ["phase": "nomatch", "weight": Double(row["weight"] ?? "") ?? 0] }
+    var r: [String: Any] = ["t": (row["scale_time"] ?? "").replacingOccurrences(of: " ", with: "T"),
+                            "p": row["person"] ?? "", "s": "logger", "visceral": NSNull()]
+    for k in ["weight", "impedance"] { r[k] = Double(row[k] ?? "") ?? NSNull() }
+    return ["phase": "done", "row": r]
+}
+
 final class Logger {
     var cfg = loadConfig()
     var done = Set<String>()
@@ -239,10 +249,17 @@ final class Logger {
 
 // MARK: - Dashboard data (port of dashboard.py load/build)
 
+/// The log rows the dashboard shows. "other" matched none of the people; with no people saved there was nobody to match.
+func shownRows(_ log: [[String: String]], people: [String]) -> [[String: String]] {
+    log.filter { $0["person"] != DELETED && (people.isEmpty || $0["person"] != "other") }
+}
+
 func buildDashboard() -> String {
+    let profiles = loadConfig().profiles
+    let people = profiles.map(\.name)
     let cols = ["weight", "impedance", "fat_pct"]  // fat_pct: Zepp's, only to recover impedance for Zepp rows
     var logged: [[String: String]] = []
-    for r in readCSV(logURL) where r["person"] != "other" && r["person"] != DELETED {
+    for r in shownRows(readCSV(logURL), people: people) {
         var d = r; d["time"] = r["scale_time"]?.replacingOccurrences(of: " ", with: "T"); d["source"] = "logger"
         logged.append(d)
     }
@@ -258,8 +275,6 @@ func buildDashboard() -> String {
         for c in cols { d[c] = Double(r[c] ?? "") ?? NSNull() }
         return d
     }
-    let profiles = loadConfig().profiles
-    let people = profiles.map(\.name)
     let cfg = loadConfig()
     let profJS: [[String: Any]] = profiles.map { ["name": $0.name, "height": $0.height, "birth": $0.birth, "male": $0.male,
                                                   "activity": $0.activity ?? NSNull(), "goal_weight": $0.goal_weight ?? NSNull()] }
@@ -274,7 +289,7 @@ func buildDashboard() -> String {
     let tplURL = Bundle.main.url(forResource: "dashboard_template", withExtension: "html")!
     let html = (try! String(contentsOf: tplURL, encoding: .utf8))
         .replacingOccurrences(of: "__DATA__", with: js(data))
-        .replacingOccurrences(of: "__PEOPLE__", with: js(people))
+        .replacingOccurrences(of: "__PEOPLE__", with: js(people.isEmpty ? ["other"] : people))
         .replacingOccurrences(of: "__PROFILES__", with: js(profJS))
         .replacingOccurrences(of: "__MEASURES__", with: js(measures))
         .replacingOccurrences(of: "__NOTES__", with: js(loadNotes()))
@@ -593,14 +608,8 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
     }
 
     func showResult(_ row: [String: String]) {
-        guard row["person"] != "other" else {   // matches no one: say so, and wait for them to step off
-            live = .done; liveEvent(["phase": "nomatch", "weight": Double(row["weight"] ?? "") ?? 0]); return }
-        var r: [String: Any] = ["t": (row["scale_time"] ?? "").replacingOccurrences(of: " ", with: "T"),
-                                "p": row["person"] ?? "", "s": "logger", "visceral": NSNull()]
-        for k in ["weight", "impedance"] {
-            r[k] = Double(row[k] ?? "") ?? NSNull()
-        }
-        if live != .done { live = .done; liveEvent(["phase": "done", "row": r]) }
+        guard live != .done || row["person"] == "other" else { return }
+        live = .done; liveEvent(weighinEvent(row, people: !logger.cfg.profiles.isEmpty))
     }
 
     func lastLogged() -> String? {
@@ -656,10 +665,22 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
     func userContentController(_ u: WKUserContentController, didReceive m: WKScriptMessage) {
         guard let body = m.body as? [String: Any] else { return }
         if body["action"] as? String == "exportPDF" { exportPDF(body); return }
-        applyPageMessage(body)
-        if ["setPerson", "deletePerson"].contains(body["action"] as? String) { logger.cfg = loadConfig() }
-        _ = buildDashboard()
+        pageEdited(body)
         refreshTexts()
+    }
+
+    /// Removing the last person makes the open page show every weigh-in, also those it was built without: load it again.
+    func pageEdited(_ m: [String: Any]) {
+        applyPageMessage(m)
+        let action = m["action"] as? String
+        if ["setPerson", "deletePerson"].contains(action) { logger.cfg = loadConfig() }
+        if action == "deletePerson" && logger.cfg.profiles.isEmpty { loadPage() } else { _ = buildDashboard() }
+    }
+
+    func loadPage() {
+        let html = buildDashboard()
+        pageReady = false
+        web?.loadHTMLString(html, baseURL: nil)
     }
 
     var pdfMaker: PDFMaker?
@@ -749,8 +770,7 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
             w.contentView = v; window = w; web = v
             if w.frame.origin == .zero { w.center() }
         }
-        pageReady = false
-        web?.loadHTMLString(buildDashboard(), baseURL: nil)
+        loadPage()
         show(window!)
     }
 
@@ -785,10 +805,14 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
 
 // Test mode: ScaleLog --replay packets.txt  (hex packet per line; use with SCALELOG_DIR)
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--replay" {
-    let lg = Logger()
+    let a = App(), lg = a.logger, w = NSWindow()  // stands for the open dashboard, never put on screen
+    a.window = w; a.openWindows.insert(w)
     lg.onLog = { row in
         let n = weighinNotice(row, people: !lg.cfg.profiles.isEmpty)
         print("notice", n.title, n.body, separator: "\t")
+        a.showResult(row)
+        for call in a.jsQueue { print("event", call, separator: "\t") }
+        a.jsQueue = []
     }
     for line in (try! String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)).split(separator: "\n") {
         var d = Data(); var s = Substring(line.trimmingCharacters(in: .whitespaces))
@@ -799,10 +823,12 @@ if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--replay" {
     exit(0)
 }
 
-// Test mode: ScaleLog --apply '{"action":...}'  (applies one page message; use with SCALELOG_DIR)
+// Test mode: ScaleLog --apply '{"action":...}'  (applies one page message and writes dashboard.html; use with SCALELOG_DIR)
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--apply" {
-    applyPageMessage(try! JSONSerialization.jsonObject(with: Data(CommandLine.arguments[2].utf8)) as! [String: Any])
+    let a = App(); a.pageReady = true
+    a.pageEdited(try! JSONSerialization.jsonObject(with: Data(CommandLine.arguments[2].utf8)) as! [String: Any])
     print(overduePeople())
+    if !a.pageReady { print("page loads again") }
     exit(0)
 }
 
