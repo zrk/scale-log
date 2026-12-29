@@ -32,7 +32,7 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
  <key>LSMinimumSystemVersion</key><string>14.0</string>
  <key>LSUIElement</key><true/>
  <key>NSBluetoothAlwaysUsageDescription</key>
- <string>Scale Log listens for your Mi Body Composition Scale's weigh-in broadcasts.</string>
+ <string>Scale Log listens for weigh-ins from your Mi Body Composition Scale 2 or Mi Smart Scale 2.</string>
 </dict></plist>
 EOF
 sed -i '' "s/>VERSION</>$VERSION</" "$APP/Contents/Info.plist"

@@ -1,4 +1,4 @@
-// Scale Log — menu bar app for the Mi Body Composition Scale 2.
+// Scale Log — menu bar app for the Mi Body Composition Scale 2 and the Mi Smart Scale 2.
 // Listens to the scale's Bluetooth broadcasts, logs each weigh-in's raw readings, and shows a
 // dashboard (optionally with history imported from a Zepp export).
 // Data: ~/Library/Application Support/ScaleLog (override with SCALELOG_DIR).
@@ -74,13 +74,35 @@ func saveConfig(_ c: Config) {
 struct Reading {
     var time: String; var weight: Double; var kg: Bool; var impedance: Int?
     var stabilized: Bool; var removed: Bool; var raw: String
+    var weightOnly = false
 }
 
 func decode(_ d: Data) -> Reading? {
-    guard d.count == 13 else { return nil }
-    let b = [UInt8](d)
-    let year = Int(b[2]) | Int(b[3]) << 8
-    let time = String(format: "%04d-%02d-%02d %02d:%02d:%02d", year, Int(b[4]), Int(b[5]), Int(b[6]), Int(b[7]), Int(b[8]))
+    switch d.count {
+    case 13: return decodeBodyScale([UInt8](d))
+    case 10: return decodeSmartScale([UInt8](d))
+    default: return nil
+    }
+}
+
+/// Seven clock bytes: year (little-endian), month, day, hour, minute, second.
+func clockString(_ b: ArraySlice<UInt8>) -> String {
+    let v = b.map(Int.init)
+    return String(format: "%04d-%02d-%02d %02d:%02d:%02d", v[0] | v[1] << 8, v[2], v[3], v[4], v[5], v[6])
+}
+
+/// Mi Smart Scale 2 (XMTZC04HM): no impedance, and nobody sets its clock, so the time is the Mac's.
+func decodeSmartScale(_ b: [UInt8]) -> Reading {
+    let raw = Double(Int(b[1]) | Int(b[2]) << 8)
+    let kg = b[0] & 0x11 == 0
+    return Reading(time: scaleFmt.string(from: Date()), weight: kg ? raw / 200 : raw / 100, kg: kg,
+                   impedance: nil, stabilized: b[0] & 0x20 != 0, removed: b[0] & 0x80 != 0,
+                   raw: b.map { String(format: "%02x", $0) }.joined(), weightOnly: true)
+}
+
+/// Mi Body Composition Scale 2 (XMTZC05HM)
+func decodeBodyScale(_ b: [UInt8]) -> Reading {
+    let time = clockString(b[2..<9])
     let imp = Int(b[9]) | Int(b[10]) << 8
     let raw = Double(Int(b[11]) | Int(b[12]) << 8)
     let lbs = b[0] & 0x01 != 0, catty = b[1] & 0x40 != 0
@@ -162,7 +184,17 @@ final class Logger {
         }
     }
 
+    /// The scale repeats its last packet for about 20 minutes, and its clock restarts with every battery
+    /// change, so only the weight as the csv keeps it and the Mac's time tell a repeat from a new weigh-in.
+    func handleWeightOnly(_ r: Reading) {
+        let t = scaleDate(r.time), kg = { String(format: "%.2f", $0 as Double) }
+        guard r.kg, r.weight >= 10, r.stabilized, !logged.contains(where: {
+            kg($0.0) == kg(r.weight) && abs(t.timeIntervalSince($0.1)) < 3600 }) else { return }
+        write(r)
+    }
+
     func handle(_ r: Reading) {
+        if r.weightOnly { return handleWeightOnly(r) }
         guard r.kg, r.weight >= 10, !done.contains(r.time) else { return }
         let t = scaleDate(r.time)
         if logged.contains(where: { $0.0 == r.weight && abs(t.timeIntervalSince($0.1)) < 120 }) {
@@ -468,7 +500,14 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         }
         checkReminders()
     }
-    let body = CBUUID(string: "181B")
+    let body = CBUUID(string: "181B"), weightOnly = CBUUID(string: "181D")
+
+    func scalePacket(_ ad: [String: Any]) -> Data? {
+        let sd = ad[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data]
+        if let d = sd?[body], d.count == 13 { return d }
+        if let d = sd?[weightOnly], d.count == 10 { return d }
+        return nil
+    }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
@@ -520,15 +559,15 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
 
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral,
                         advertisementData ad: [String: Any], rssi: NSNumber) {
-        guard let sd = ad[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data], let d = sd[body],
-              d != lastPacket else { return }
+        guard let d = scalePacket(ad), d != lastPacket else { return }
         lastPacket = d
         guard let r = decode(d) else { return }
         logger.handle(r)       // may log the weigh-in -> onLog -> "done"
         guard r.kg else { return }
         let onScale = r.weight >= 10 && !r.removed
         switch (live, onScale) {
-        case (.idle, true), (.active, true):
+        case (.idle, true), (.active, true),
+             (.done, true) where r.weightOnly && !r.stabilized:  // the stepped-off packet was lost
             live = .active
             liveEvent(["phase": r.stabilized ? "measuring" : "weighing", "weight": r.weight,
                        "person": personGuess(r.weight) ?? NSNull()])
