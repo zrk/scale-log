@@ -1,4 +1,4 @@
-// Scale Log — menu bar app for the Mi Body Composition Scale 2 and the Mi Smart Scale 2.
+// Scale Log — background app for the Mi Body Composition Scale 2 and the Mi Smart Scale 2.
 // Listens to the scale's Bluetooth broadcasts, logs each weigh-in's raw readings, and shows a
 // dashboard (optionally with history imported from a Zepp export).
 // Data: ~/Library/Application Support/ScaleLog (override with SCALELOG_DIR).
@@ -150,30 +150,9 @@ func rewriteCSV(_ url: URL, _ f: ([String: String]) -> [String: String]?) {
 
 // MARK: - Weigh-in logger (port of miscale_logger.py)
 
-// Menu bar version of the app icon: the scale seen from above. Template image, so macOS tints it.
-// Filled when someone is overdue for a weigh-in.
-func menuIcon(filled: Bool) -> NSImage {
-    let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-        let plate = NSBezierPath(roundedRect: NSRect(x: 2, y: 2, width: 14, height: 14), xRadius: 3.6, yRadius: 3.6)
-        let display = NSBezierPath(roundedRect: NSRect(x: 6.4, y: 10.4, width: 5.2, height: 3.2), xRadius: 1.1, yRadius: 1.1)
-        let pads = NSBezierPath()
-        for x in [4.0, 12.2] { for y in [4.0, 10.2] {
-            pads.append(NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 1.8, height: 3.4), xRadius: 0.9, yRadius: 0.9))
-        } }
-        NSColor.black.set()
-        if filled {
-            plate.fill()
-            NSGraphicsContext.current?.compositingOperation = .destinationOut
-            display.fill(); pads.fill()
-        } else {
-            plate.lineWidth = 1.4; plate.stroke()
-            display.fill(); pads.fill()
-        }
-        return true
-    }
-    img.isTemplate = true
-    img.accessibilityDescription = "Scale Log"
-    return img
+func weighinNotice(_ row: [String: String], people: Bool) -> (title: String, body: String) {
+    let weight = "\(row["weight"] ?? "") kg"
+    return (people ? "\(row["person"] ?? ""): \(weight)" : weight, T("Weigh-in saved"))
 }
 
 final class Logger {
@@ -181,7 +160,7 @@ final class Logger {
     var done = Set<String>()
     var pending: [String: (Reading, Date)] = [:]
     var logged: [(Double, Date)] = []
-    var onLog: ((String, [String: String]) -> Void)?
+    var onLog: (([String: String]) -> Void)?
 
     init() {
         for r in readCSV(logURL) {
@@ -222,6 +201,21 @@ final class Logger {
         for (_, (r, seen)) in pending where Date().timeIntervalSince(seen) > 30 { write(r) }
     }
 
+    /// False when the row did not reach the file.
+    func append(_ row: [String: String]) -> Bool {
+        let line = FIELDS.map { row[$0] ?? "" }.joined(separator: ",") + "\n"
+        do {
+            guard FileManager.default.fileExists(atPath: logURL.path) else {
+                try (FIELDS.joined(separator: ",") + "\n" + line).write(to: logURL, atomically: true, encoding: .utf8)
+                return true
+            }
+            let h = try FileHandle(forWritingTo: logURL)
+            defer { try? h.close() }
+            try h.seekToEnd(); try h.write(contentsOf: Data(line.utf8))
+            return true
+        } catch { return false }
+    }
+
     func write(_ r: Reading) {
         cfg = loadConfig()  // pick up profile edits made while running
         let w = r.weight
@@ -232,22 +226,14 @@ final class Logger {
         row["logged_at"] = iso.string(from: Date())
         if let i = cfg.profiles.indices.min(by: { abs(cfg.profiles[$0].last_weight - w) < abs(cfg.profiles[$1].last_weight - w) }),
            abs(cfg.profiles[i].last_weight - w) <= cfg.match_kg {
-            let p = cfg.profiles[i]
-            row["person"] = p.name
+            row["person"] = cfg.profiles[i].name
             cfg.profiles[i].last_weight = w
             saveConfig(cfg)
         }
-        let isNew = !FileManager.default.fileExists(atPath: logURL.path)
-        let line = FIELDS.map { row[$0] ?? "" }.joined(separator: ",") + "\n"
-        let text = (isNew ? FIELDS.joined(separator: ",") + "\n" : "") + line
-        if isNew { try? text.write(to: logURL, atomically: true, encoding: .utf8) }
-        else if let h = try? FileHandle(forWritingTo: logURL) {
-            h.seekToEndOfFile(); h.write(text.data(using: .utf8)!); try? h.close()
-        }
+        let saved = append(row)
         done.insert(r.time); pending[r.time] = nil
         logged.append((w, scaleDate(r.time)))
-        let summary = "\(row["person"]!): \(String(format: "%.2f", w)) kg"
-        onLog?(summary, row)
+        if saved { onLog?(row) }
     }
 }
 
@@ -466,6 +452,19 @@ extension App: WKUIDelegate {
     }
 }
 
+extension App: UNUserNotificationCenterDelegate {
+    // Without this answer macOS shows no banner while the app is in front.
+    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .list, .sound])
+    }
+    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse,
+                                withCompletionHandler done: @escaping () -> Void) {
+        showHome()
+        done()
+    }
+}
+
 // MARK: - App
 
 final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWindowDelegate, WKNavigationDelegate,
@@ -476,35 +475,73 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
     var jsQueue: [String] = []
     var central: CBCentralManager!
     let logger = Logger()
-    var status: NSStatusItem!
-    var window: NSWindow?
+    var window: NSWindow?  // the dashboard
     var web: WKWebView?
+    var homeWindow: NSWindow?  // the small one
+    var openWindows = Set<NSWindow>()  // a minimized window counts as open
     var lastPacket = Data()
-    let lastItem = NSMenuItem(title: "No weigh-in yet", action: nil, keyEquivalent: "")
-    let btItem = NSMenuItem(title: "Bluetooth: starting…", action: nil, keyEquivalent: "")
-    let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
-    let remindItem = NSMenuItem(title: "", action: #selector(openDashboard), keyEquivalent: "")
-    let openItem = NSMenuItem(title: "", action: #selector(openDashboard), keyEquivalent: "d")
-    let folderItem = NSMenuItem(title: "", action: #selector(openFolder), keyEquivalent: "")
-    let quitItem = NSMenuItem(title: "", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-    let importItem = NSMenuItem(title: "", action: #selector(importZeppMenu), keyEquivalent: "")
-    var lastText: String?  // "me: 77.25 kg · …" without the "Last:" label
+    let lastLabel = NSTextField(labelWithString: "")
+    let btLabel = NSTextField(labelWithString: "")
+    let remindLabel = NSTextField(labelWithString: "")
+    let hintLabel = NSTextField(labelWithString: "")
+    let loginBox = NSButton(checkboxWithTitle: "", target: nil, action: #selector(toggleLogin))
+    let openButton = NSButton(title: "", target: nil, action: #selector(openDashboard))
+    let folderButton = NSButton(title: "", target: nil, action: #selector(openFolder))
+    let importButton = NSButton(title: "", target: nil, action: #selector(importZeppExport))
+    let quitButton = NSButton(title: "", target: nil, action: #selector(NSApplication.terminate(_:)))
 
-    func refreshMenuText() {
-        openItem.title = T("Open Dashboard")
-        folderItem.title = T("Open Data Folder")
-        loginItem.title = T("Launch at Login")
-        quitItem.title = T("Quit Scale Log")
-        lastItem.title = lastText.map { T("Last: {s}", ["s": $0]) } ?? T("No weigh-in yet")
-        importItem.title = T("Import Zepp Export…")
+    func refreshTexts() {
+        openButton.title = T("Open Dashboard")
+        folderButton.title = T("Open Data Folder")
+        loginBox.title = T("Launch at Login")
+        quitButton.title = T("Quit Scale Log")
+        lastLabel.stringValue = lastLogged().map { T("Last: {s}", ["s": $0]) } ?? T("No weigh-in yet")
+        importButton.title = T("Import Zepp Export…")
+        hintLabel.stringValue = T("Scale Log keeps listening after you close this window.")
         switch central?.state {
-        case .poweredOn?: btItem.title = T("Listening for the scale")
-        case .unauthorized?: btItem.title = T("Bluetooth: not allowed (System Settings → Privacy)")
-        case .poweredOff?: btItem.title = T("Bluetooth is off")
-        case nil, .unknown?, .resetting?: btItem.title = T("Bluetooth: starting…")
-        default: btItem.title = T("Bluetooth unavailable")
+        case .poweredOn?: btLabel.stringValue = T("Listening for the scale")
+        case .unauthorized?: btLabel.stringValue = T("Bluetooth: not allowed (System Settings → Privacy)")
+        case .poweredOff?: btLabel.stringValue = T("Bluetooth is off")
+        case nil, .unknown?, .resetting?: btLabel.stringValue = T("Bluetooth: starting…")
+        default: btLabel.stringValue = T("Bluetooth unavailable")
         }
         checkReminders()
+    }
+
+    func column(_ views: [NSView], spacing: CGFloat) -> NSStackView {
+        let s = NSStackView(views: views)
+        s.orientation = .vertical; s.alignment = .leading; s.spacing = spacing
+        return s
+    }
+
+    // NSStackView's own edgeInsets leave out the right margin when its views are aligned left.
+    func padded(_ v: NSView, by m: CGFloat) -> NSView {
+        let box = NSView()
+        v.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(v)
+        NSLayoutConstraint.activate([v.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: m),
+                                     v.topAnchor.constraint(equalTo: box.topAnchor, constant: m),
+                                     box.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: m),
+                                     box.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: m)])
+        return box
+    }
+
+    func makeHomeWindow() -> NSWindow {
+        hintLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize); hintLabel.textColor = .secondaryLabelColor
+        let all = column([column([lastLabel, btLabel, remindLabel], spacing: 6),
+                          column([openButton, folderButton, importButton], spacing: 8),
+                          loginBox, hintLabel, quitButton], spacing: 16)
+        all.setCustomSpacing(28, after: hintLabel)
+        let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "Scale Log"; w.isReleasedWhenClosed = false; w.delegate = self
+        w.contentView = padded(all, by: 20)
+        fitToTexts(w); w.center()
+        return w
+    }
+
+    func fitToTexts(_ w: NSWindow) {
+        guard let v = w.contentView else { return }
+        w.setContentSize(v.fittingSize)
     }
     let body = CBUUID(string: "181B"), weightOnly = CBUUID(string: "181D")
 
@@ -517,54 +554,66 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
 
     func applicationDidFinishLaunching(_ n: Notification) {
         try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.image = menuIcon(filled: false)
-        status.button?.imagePosition = .imageLeading
-        let m = NSMenu()
-        lastItem.isEnabled = false; btItem.isEnabled = false
-        m.addItem(lastItem); m.addItem(btItem); m.addItem(remindItem); m.addItem(.separator())
-        remindItem.isHidden = true
-        m.addItem(openItem); m.addItem(folderItem); m.addItem(importItem)
-        m.addItem(loginItem); m.addItem(.separator())
-        m.addItem(quitItem)
-        status.menu = m
-        lastText = lastLogged()
-        refreshMenuText()
-        updateLoginItem()
-        logger.onLog = { [weak self] s, row in
-            guard let self else { return }
-            lastText = loadConfig().profiles.isEmpty ? lastLogged() : "\(s) · \(localTime(row["scale_time"] ?? ""))"
-            refreshMenuText()
-            _ = buildDashboard()  // keep dashboard.html on disk current
-            guard row["person"] != "other" else {   // matches no one: say so, and wait for them to step off
-                live = .done; liveEvent(["phase": "nomatch", "weight": Double(row["weight"] ?? "") ?? 0]); return }
-            status.button?.title = " " + (row["weight"] ?? "")
-            var r: [String: Any] = ["t": (row["scale_time"] ?? "").replacingOccurrences(of: " ", with: "T"),
-                                    "p": row["person"] ?? "", "s": "logger", "visceral": NSNull()]
-            for k in ["weight", "impedance"] {
-                r[k] = Double(row[k] ?? "") ?? NSNull()
-            }
-            if live != .done { live = .done; liveEvent(["phase": "done", "row": r]) }
-        }
+        UNUserNotificationCenter.current().delegate = self
+        refreshTexts()
+        logger.onLog = { [weak self] row in self?.weighinLogged(row) }
         central = CBCentralManager(delegate: self, queue: .main)
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.logger.flushStale() }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in self?.checkReminders() }
         checkReminders()
+        if !startedAtLogin() { showHome() }
+    }
+
+    func startedAtLogin() -> Bool {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        return event?.eventID == kAEOpenApplication
+            && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
+    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showHome()
+        return true
+    }
+
+    func applicationDidBecomeActive(_ n: Notification) { updateLoginBox() }
+
+    func weighinLogged(_ row: [String: String]) {
+        refreshTexts()
+        _ = buildDashboard()  // keep dashboard.html on disk current
+        post(weighinNotice(row, people: !logger.cfg.profiles.isEmpty))
+        showResult(row)
+    }
+
+    func post(_ notice: (title: String, body: String)) {
+        let c = UNMutableNotificationContent()
+        c.title = notice.title; c.body = notice.body; c.sound = .default
+        // scale_time can repeat after a battery change, and a repeated identifier replaces the notification
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "weighin-" + UUID().uuidString, content: c, trigger: nil))
+    }
+
+    func showResult(_ row: [String: String]) {
+        guard row["person"] != "other" else {   // matches no one: say so, and wait for them to step off
+            live = .done; liveEvent(["phase": "nomatch", "weight": Double(row["weight"] ?? "") ?? 0]); return }
+        var r: [String: Any] = ["t": (row["scale_time"] ?? "").replacingOccurrences(of: " ", with: "T"),
+                                "p": row["person"] ?? "", "s": "logger", "visceral": NSNull()]
+        for k in ["weight", "impedance"] {
+            r[k] = Double(row[k] ?? "") ?? NSNull()
+        }
+        if live != .done { live = .done; liveEvent(["phase": "done", "row": r]) }
     }
 
     func lastLogged() -> String? {
-        let nobody = loadConfig().profiles.isEmpty
-        guard let last = readCSV(logURL).last(where: { $0["person"] != DELETED && (nobody || $0["person"] != "other") }) else { return nil }
-        let name = nobody ? "" : "\(last["person"] ?? "") "
-        return "\(name)\(last["weight"] ?? "") kg · \(localTime(last["scale_time"] ?? ""))"
+        guard let last = readCSV(logURL).last(where: { $0["person"] != DELETED }) else { return nil }
+        let title = weighinNotice(last, people: !loadConfig().profiles.isEmpty).title
+        return "\(title) · \(localTime(last["scale_time"] ?? ""))"
     }
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         if c.state == .poweredOn {
             c.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
         }
-        refreshMenuText()
+        refreshTexts()
     }
 
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral,
@@ -597,9 +646,9 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         return p.name
     }
 
-    /// Send a live weigh-in event to the page, if the window is open.
+    /// Send a live weigh-in event to the page, if the dashboard is open.
     func liveEvent(_ ev: [String: Any]) {
-        guard NSApp.activationPolicy() == .regular else { return }  // isVisible is false for a minimized window
+        guard let window, openWindows.contains(window) else { return }
         let json = String(data: try! JSONSerialization.data(withJSONObject: ev), encoding: .utf8)!
         js("window.scaleLive && scaleLive(\(json))")
     }
@@ -610,19 +659,19 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         applyPageMessage(body)
         if ["setPerson", "deletePerson"].contains(body["action"] as? String) { logger.cfg = loadConfig() }
         _ = buildDashboard()
-        refreshMenuText()
+        refreshTexts()
     }
 
     var pdfMaker: PDFMaker?
 
-    @objc func importZeppMenu() {
+    @objc func importZeppExport() {
         NSApp.activate(ignoringOtherApps: true)
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true; panel.canChooseFiles = false
+        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
         panel.message = T("Choose the unzipped Zepp export folder (the one that contains a BODY folder).")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let a = NSAlert()
         if let (n, skipped) = importZepp(url) {
+            refreshTexts()
             a.messageText = T("Imported {n} weigh-ins from Zepp", ["n": String(n)])
             if !skipped.isEmpty {
                 let list = skipped.sorted { $0.value > $1.value }.map { "\($0.key) cm: \($0.value)" }.joined(separator: ", ")
@@ -658,14 +707,13 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         }
     }
 
-    /// Menu bar line + one notification per person per day when a weigh-in is overdue.
+    /// Overdue text in the small window + one notification per person per day when a weigh-in is overdue.
     func checkReminders() {
         let due = overduePeople()
-        remindItem.isHidden = due.isEmpty
-        remindItem.title = due.map { T("{name}: no weigh-in for {n} days", ["name": $0.0 == "me" ? T("You") : $0.0, "n": String($0.1)]) }
-            .joined(separator: " · ")
-        status.button?.toolTip = due.isEmpty ? nil : remindItem.title
-        status.button?.image = menuIcon(filled: !due.isEmpty)
+        remindLabel.isHidden = due.isEmpty
+        remindLabel.stringValue = due.map { T("{name}: no weigh-in for {n} days", ["name": $0.0 == "me" ? T("You") : $0.0, "n": String($0.1)]) }
+            .joined(separator: "\n")
+        if let homeWindow { fitToTexts(homeWindow) }
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
         f.timeZone = TimeZone(identifier: loadConfig().time_zone ?? defaultTZ)
         let today = f.string(from: Date())
@@ -703,11 +751,26 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         }
         pageReady = false
         web?.loadHTMLString(buildDashboard(), baseURL: nil)
-        NSApp.setActivationPolicy(.regular)  // show in Dock / Cmd-Tab while the window is open
-        window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        show(window!)
     }
 
-    func windowWillClose(_ n: Notification) { NSApp.setActivationPolicy(.accessory) }
+    func showHome() {
+        updateLoginBox()  // it can be changed in System Settings
+        let w = homeWindow ?? makeHomeWindow()
+        homeWindow = w
+        show(w)
+    }
+
+    func show(_ w: NSWindow) {
+        openWindows.insert(w)
+        NSApp.setActivationPolicy(.regular)  // show in Dock / Cmd-Tab while a window is open
+        w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ n: Notification) {
+        if let w = n.object as? NSWindow { openWindows.remove(w) }
+        if openWindows.isEmpty { NSApp.setActivationPolicy(.accessory) }
+    }
 
     @objc func openFolder() { NSWorkspace.shared.open(dataDir) }
 
@@ -715,14 +778,18 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         let s = SMAppService.mainApp
         do { if s.status == .enabled { try s.unregister() } else { try s.register() } }
         catch { NSAlert(error: error).runModal() }
-        updateLoginItem()
+        updateLoginBox()
     }
-    func updateLoginItem() { loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off }
+    func updateLoginBox() { loginBox.state = SMAppService.mainApp.status == .enabled ? .on : .off }
 }
 
 // Test mode: ScaleLog --replay packets.txt  (hex packet per line; use with SCALELOG_DIR)
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--replay" {
-    let lg = Logger(); lg.onLog = { s, _ in print("logged", s) }
+    let lg = Logger()
+    lg.onLog = { row in
+        let n = weighinNotice(row, people: !lg.cfg.profiles.isEmpty)
+        print("notice", n.title, n.body, separator: "\t")
+    }
     for line in (try! String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)).split(separator: "\n") {
         var d = Data(); var s = Substring(line.trimmingCharacters(in: .whitespaces))
         while s.count >= 2 { d.append(UInt8(s.prefix(2), radix: 16)!); s = s.dropFirst(2) }

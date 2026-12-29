@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Runs packets through the app's own --replay mode and checks the rows in weighins.csv.
+"""Runs packets through the app's own --replay mode and checks the rows in weighins.csv and the notices.
 
   python3 app/test_replay.py [path to the ScaleLog binary]
 """
 import csv
+import json
 import os
 import subprocess
 import sys
@@ -42,15 +43,18 @@ BODY_OFF = "02a6e8070305080914f401b036"
 SOCKS_OFF = "02a4e80703050809140000b036"
 
 
-def row(raw, weight="70.00", time=NOW, impedance=""):
-    return {"scale_time": time, "weight": weight, "impedance": impedance, "raw": raw}
+ME = {"name": "me", "height": 170, "birth": "1990-01", "male": True, "last_weight": 70}
+
+
+def row(raw, weight="70.00", time=NOW, impedance="", person="other"):
+    return {"scale_time": time, "person": person, "weight": weight, "impedance": impedance, "raw": raw}
 
 
 AGED_19 = row(SETTLED, time=ago(19))
 AGED_61 = row(SETTLED, time=ago(61))
 YESTERDAY = row(SETTLED, time=ago(24 * 60))
 
-# name: (rows already in weighins.csv, runs of the app, expected rows)
+# name: (rows already in weighins.csv, runs of the app, expected rows[, people in profiles.json, None for no file])
 CASES = {
     "settled weigh-in gives one row with the settled packet":
         ([], [[MOVING, SETTLED, OFF, OFF]], [row(SETTLED)]),
@@ -84,21 +88,34 @@ CASES = {
     "settled weigh-in is written at once, before the next one from an XMTZC05HM":
         ([], [[SETTLED, BODY_IMPEDANCE]],
          [row(SETTLED), row(BODY_IMPEDANCE, time="2024-03-05 08:09:10", impedance="500")]),
+    "with people set up the row and the notice name the person, or other when nobody matches":
+        ([], [[SETTLED, OFF, OTHER]], [row(SETTLED, person="me"), row(OTHER, "80.00")], [ME]),
+    "profiles.json without people gives a notice without a name":
+        ([], [[SETTLED, OFF]], [row(SETTLED)], []),
 }
 
 
-def seed(path, rows):
-    with path.open("w", newline="") as f:
-        out = csv.DictWriter(f, FIELDS, restval="other", lineterminator="\n")
-        out.writeheader()
-        out.writerows(rows)
+def seed(folder, rows, people):
+    if people is not None:
+        Path(folder, "profiles.json").write_text(json.dumps({"match_kg": 6, "profiles": people}))
+    if rows:
+        with Path(folder, "weighins.csv").open("w", newline="") as f:
+            out = csv.DictWriter(f, FIELDS, restval="other", lineterminator="\n")
+            out.writeheader()
+            out.writerows(rows)
 
 
 def replay(folder, packets):
     file = Path(folder, "packets.txt")
     file.write_text("\n".join(packets) + "\n")
-    subprocess.run([BINARY, "--replay", file], env={**os.environ, "SCALELOG_DIR": str(folder)},
-                   check=True, capture_output=True, timeout=30)
+    run = subprocess.run([BINARY, "--replay", file], env={**os.environ, "SCALELOG_DIR": str(folder)},
+                         check=True, capture_output=True, timeout=30, encoding="utf-8")
+    return run.stdout.splitlines()
+
+
+def notice(row, people):
+    name = f"{row['person']}: " if people else ""
+    return f"notice\t{name}{row['weight']} kg\tWeigh-in saved"
 
 
 def logged(path):
@@ -111,15 +128,13 @@ def logged(path):
 class Replay(unittest.TestCase):
     maxDiff = None
 
-    def check(self, before, runs, expected):
+    def check(self, before, runs, expected, people=None):
         with tempfile.TemporaryDirectory() as folder:
-            log = Path(folder, "weighins.csv")
-            if before:
-                seed(log, before)
-            for packets in runs:
-                replay(folder, packets)
-            rows = logged(log)
+            seed(folder, before, people)
+            notices = [line for packets in runs for line in replay(folder, packets)]
+            rows = logged(Path(folder, "weighins.csv"))
         self.assertEqual([r["raw"] for r in rows], [e["raw"] for e in expected])
+        self.assertEqual(notices, [notice(e, people) for e in expected[len(before):]])
         for got, want in zip(rows, expected):
             self.check_row(got, want)
 
@@ -130,6 +145,17 @@ class Replay(unittest.TestCase):
             self.assertLess(abs(age.total_seconds()), 5, got["scale_time"])
             want = {**want, "scale_time": got["scale_time"]}
         self.assertEqual({k: got[k] for k in want}, want)
+
+    def test_unwritable_file_gives_no_notice_and_no_row(self):
+        with tempfile.TemporaryDirectory() as folder:
+            seed(folder, [YESTERDAY], None)
+            file = Path(folder, "weighins.csv")
+            file.chmod(0o444)
+            before = file.read_bytes()
+            notices = replay(folder, [SETTLED, OFF])
+            after = file.read_bytes()
+        self.assertEqual(notices, [])
+        self.assertEqual(after, before)
 
 
 def add_case(name, case):

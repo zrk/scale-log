@@ -16,8 +16,8 @@ data folder, so a translation never needs a code change or a rebuild.
    - A few values hold HTML (`<i>`, `<b id="tzname"></b>`, `&amp;`). Keep the tags.
    - Leave out any string you don't translate: it stays in English.
 4. Put the file in `~/Library/Application Support/ScaleLog/translations/`
-   (menu bar icon → Open Data Folder, then make a `translations` folder).
-5. Open the dashboard. A language switch appears next to the filters. The menu bar menu and
-   reminders follow the chosen language.
+   (open Scale Log → Open Data Folder, then make a `translations` folder).
+5. Open the dashboard. A language switch appears next to the filters. The small window and the
+   notifications follow the chosen language.
 
 Pull requests that add translation files to this folder are welcome.

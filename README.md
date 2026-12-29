@@ -2,7 +2,7 @@
 
 # Scale Log
 
-A small macOS menu bar app for the **Xiaomi Mi Body Composition Scale 2** (model XMTZC05HM,
+A small macOS background app for the **Xiaomi Mi Body Composition Scale 2** (model XMTZC05HM,
 Bluetooth name `MIBFS`) and the **Mi Smart Scale 2** (model XMTZC04HM, Bluetooth name
 `MI SCALE2`, weight only). It picks up each weigh-in straight from the scale over Bluetooth, keeps
 everything on your Mac, and shows a dashboard built on published, citable formulas instead of
@@ -13,13 +13,16 @@ No account, no cloud, no pairing: the scale broadcasts every measurement, and Sc
 ## What this fork changes
 
 - Supports the Mi Smart Scale 2. Its clock is never set, so its weigh-ins get the Mac's time.
-- The window never opens by itself.
-- The "Last:" line in the menu always shows the date and local time.
+- There is no menu bar icon. Open the app again to see a small window with the last weigh-in, the
+  Bluetooth state and everything the menu had. The Dock icon is there only while a window is open.
+- Every saved weigh-in gives a notification.
+- A weigh-in never opens a window, and neither does starting at login.
+- The "Last:" line always shows the date and local time.
 - People without any impedance reading don't get empty charts or impedance advice.
 
 ## Features
 
-- **Live weigh-in screen.** Step on the scale and the dashboard shows the weight settling, the
+- **Live weigh-in screen.** Step on the scale and the open dashboard shows the weight settling, the
   impedance measurement, then your results.
 - **Standard formulas.** BMI (WHO), body fat % (CUN-BAE, Gómez-Ambrosi 2012), basal metabolism
   (Mifflin–St Jeor), fat and fat-free mass index with body-type classes (Kelly 2009, ESPEN 2015),
@@ -61,10 +64,10 @@ scale-log
 If Homebrew says the tap isn't trusted, run `brew trust --tap timu/tap` and install again.
 
 Homebrew downloads the source and compiles the app on your Mac (about a minute), so macOS opens it
-without security warnings. `scale-log` starts the app; after that, turn on **Launch at Login** in
-its menu. Update with `brew upgrade scale-log`.
+without security warnings. `scale-log` starts the app. Update with `brew upgrade scale-log`.
 
-Homebrew installs the original app, without the changes of this fork.
+Homebrew installs the original app, without the changes of this fork: it has a menu bar icon, and
+**Launch at Login** is in its menu.
 
 Or build it yourself:
 
@@ -81,12 +84,12 @@ and installs it to `~/Applications`.
 After an update macOS may ask again to allow Bluetooth, because each build has a new signature.
 
 On first launch macOS asks to allow **Bluetooth** (needed to hear the scale) and
-**notifications** (for weigh-in reminders). If you missed the Bluetooth prompt, allow Scale Log
+**notifications** (for saved weigh-ins and reminders). If you missed the Bluetooth prompt, allow Scale Log
 in System Settings → Privacy & Security → Bluetooth.
 
 ## First use
 
-1. Click the scale icon in the menu bar → **Open Dashboard**.
+1. Open Scale Log. In its small window click **Open Dashboard**.
 2. Under **People**, add everyone who uses the scale: name, height, birth month, sex and a rough
    current weight. Weigh-ins are matched to people by weight, within 6 kg. Name yourself `me` and
    the app talks to you as "you" ("Your results", "Time to weigh in").
@@ -96,13 +99,17 @@ in System Settings → Privacy & Security → Bluetooth.
 Adding people is optional: without them Scale Log is a plain log and every weigh-in is saved with
 the person `other`.
 
-To start at login, use **Launch at Login** in the menu.
+You can close the window: Scale Log keeps listening. To see it again, open Scale Log again from
+Finder or Spotlight. To stop the app, click **Quit Scale Log** in that window.
+
+To start at login, tick **Launch at Login** in the small window. At login the app starts without a
+window.
 
 ## Importing Zepp history
 
 Request a copy of your data from Zepp (look for exporting your data in the Zepp Life / Zepp app's
-account or privacy settings, or on the Zepp website). Unzip it, then in Scale Log choose **Import Zepp Export…** from
-the menu bar menu and select the unzipped folder (the one containing `BODY`).
+account or privacy settings, or on the Zepp website). Unzip it, then in Scale Log click **Import Zepp Export…** in
+the small window and select the unzipped folder (the one containing `BODY`).
 
 Zepp labels each weigh-in with the height of the family member it belongs to. Scale Log assigns
 rows to the person with that height (rounded to the centimetre), so add your people first.
@@ -110,7 +117,7 @@ Importing again replaces the earlier import; weigh-ins Scale Log logged itself a
 
 ## Your data
 
-Everything stays in `~/Library/Application Support/ScaleLog/` (menu → **Open Data Folder**):
+Everything stays in `~/Library/Application Support/ScaleLog/` (small window → **Open Data Folder**):
 
 | File | Contents |
 |---|---|
