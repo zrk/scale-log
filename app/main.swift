@@ -75,6 +75,7 @@ struct Reading {
     var time: String; var weight: Double; var kg: Bool; var impedance: Int?
     var stabilized: Bool; var removed: Bool; var raw: String
     var weightOnly = false
+    var phase: String { stabilized && !weightOnly ? "measuring" : "weighing" }  // for the live weigh-in screen
 }
 
 func decode(_ d: Data) -> Reading? {
@@ -116,6 +117,11 @@ let scaleFmt: DateFormatter = {
     f.timeZone = TimeZone(identifier: "UTC"); f.dateFormat = "yyyy-MM-dd HH:mm:ss"; return f
 }()
 func scaleDate(_ s: String) -> Date { scaleFmt.date(from: s.replacingOccurrences(of: "T", with: " ")) ?? .distantPast }
+/// A scale_time (UTC) in the Mac's time zone.
+func localTime(_ s: String) -> String {
+    let f = DateFormatter(); f.locale = scaleFmt.locale; f.dateFormat = scaleFmt.dateFormat
+    return f.string(from: scaleDate(s))
+}
 
 // MARK: - CSV
 
@@ -522,14 +528,12 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         m.addItem(loginItem); m.addItem(.separator())
         m.addItem(quitItem)
         status.menu = m
+        lastText = lastLogged()
         refreshMenuText()
         updateLoginItem()
-        if let last = readCSV(logURL).last(where: { $0["person"] != "other" && $0["person"] != DELETED }) {
-            lastText = "\(last["person"] ?? "") \(last["weight"] ?? "") kg · \(last["scale_time"] ?? "")"
-        }
         logger.onLog = { [weak self] s, row in
             guard let self else { return }
-            lastText = s
+            lastText = "\(s) · \(localTime(row["scale_time"] ?? ""))"
             refreshMenuText()
             _ = buildDashboard()  // keep dashboard.html on disk current
             guard row["person"] != "other" else {   // matches no one: say so, and wait for them to step off
@@ -547,7 +551,12 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in self?.checkReminders() }
         checkReminders()
-        openDashboard()
+        if loadConfig().profiles.isEmpty { openDashboard() }  // to add the first person
+    }
+
+    func lastLogged() -> String? {
+        guard let last = readCSV(logURL).last(where: { $0["person"] != "other" && $0["person"] != DELETED }) else { return nil }
+        return "\(last["person"] ?? "") \(last["weight"] ?? "") kg · \(localTime(last["scale_time"] ?? ""))"
     }
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
@@ -569,11 +578,11 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         case (.idle, true), (.active, true),
              (.done, true) where r.weightOnly && !r.stabilized:  // the stepped-off packet was lost
             live = .active
-            liveEvent(["phase": r.stabilized ? "measuring" : "weighing", "weight": r.weight,
+            liveEvent(["phase": r.phase, "weight": r.weight,
                        "person": personGuess(r.weight) ?? NSNull()])
         case (.active, false):
             live = .idle
-            liveEvent(["phase": "off"])
+            liveEvent(["phase": "off", "saved": r.weightOnly && r.stabilized])
         case (.done, false):
             live = .idle       // stepped off after results: ready for the next person
         default: break
@@ -587,9 +596,9 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         return p.name
     }
 
-    /// Send a live weigh-in event to the page, opening the window if needed.
+    /// Send a live weigh-in event to the page, if the window is open.
     func liveEvent(_ ev: [String: Any]) {
-        if window?.isVisible != true { openDashboard() }
+        guard NSApp.activationPolicy() == .regular else { return }  // isVisible is false for a minimized window
         let json = String(data: try! JSONSerialization.data(withJSONObject: ev), encoding: .utf8)!
         js("window.scaleLive && scaleLive(\(json))")
     }

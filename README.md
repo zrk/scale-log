@@ -13,6 +13,9 @@ No account, no cloud, no pairing: the scale broadcasts every measurement, and Sc
 ## What this fork changes
 
 - Supports the Mi Smart Scale 2. Its clock is never set, so its weigh-ins get the Mac's time.
+- The window never opens by itself, except at launch while no person has been added yet.
+- The "Last:" line in the menu always shows the date and local time.
+- People without any impedance reading don't get empty charts or impedance advice.
 
 ## Features
 
@@ -116,7 +119,8 @@ Everything stays in `~/Library/Application Support/ScaleLog/` (menu → **Open D
 | `dashboard.html` | The latest dashboard, viewable in any browser |
 
 Only raw measurements are stored; every metric is calculated when the dashboard opens, so a
-formula change applies to your whole history. Times are stored in UTC and shown in local time.
+formula change applies to your whole history. Weigh-in times (`scale_time`) are stored in UTC and
+shown in local time.
 
 ### Settings in `profiles.json`
 

@@ -422,6 +422,7 @@ const METRICS=[["weight","Weight","kg",1,"Every weigh-in, with or without socks.
  ["body_score","Body score","points",0,"Mi Fit's overall score out of 100: points are taken off for each measure outside its healthy range. Only weigh-ins from this app, so it starts with your next ones."],
  ["tbw_pct","Body water","%",1,"Share of your weight that is water, from impedance, height and weight (Sun 2003). It drops after exercise or a sauna and rises after drinking."]];
 let person=PEOPLE[0]||null, range="1W", when="any", editing=null;
+const hasImpedance=p=>DATA.some(d=>(p==null||d.p===p)&&(d.impedance||d.smm_kg!=null));  // no person: anyone's
 const WHEN=[["any","Any time"],["morning","Mornings"]];
 const $=s=>document.querySelector(s), el=(t,a={},...c)=>{const e=document.createElementNS(
  ["svg","line","circle","path","text","rect","g","defs","linearGradient","stop"].includes(t)?"http://www.w3.org/2000/svg":"http://www.w3.org/1999/xhtml",t);
@@ -1008,7 +1009,9 @@ function render(){seg("#people",PEOPLE.map(p=>[p,p==="me"?Tr("Me"):p]),person,v=
   if(BRIDGE)BRIDGE.postMessage({action:"setSettings",lang:v});applyStatic()});
  const rs=rows();tiles(rs);trend();if(!PDF)compare();
  if(PDF)$("#pdfhead").textContent=(person==="me"?Tr("Me"):person)+" · "+rangePhrase()+
-  (when==="morning"?Tr(", mornings only"):"")+" · "+Tr("exported {d}",{d:fmtDT(Date.now())});const c=$("#charts");c.replaceChildren(bodyChart(rs),...METRICS.map(m=>chart(rs,m)));
+  (when==="morning"?Tr(", mornings only"):"")+" · "+Tr("exported {d}",{d:fmtDT(Date.now())});const c=$("#charts");
+ const drawn=METRICS.filter(([k])=>k==="weight"||hasImpedance(person)||DATA.some(d=>d.p===person&&d[k]!=null));
+ c.replaceChildren(bodyChart(rs),...drawn.map(m=>chart(rs,m)));
  weekly();waist();table(rs);peopleCard();document.querySelector(".viz-root").classList.toggle("no-people",!PROFILES.length)}
 
 // ---- people: profiles the formulas need, and the weight used to tell people apart ----
@@ -1063,7 +1066,8 @@ const lv=id=>document.getElementById("lv-"+id);
 function lvTween(){const d=LV.target-LV.shown;
  LV.shown=Math.abs(d)<.004?LV.target:LV.shown+d*.18;lv("num").textContent=LV.shown.toFixed(2);
  LV.raf=LV.shown===LV.target?null:requestAnimationFrame(lvTween)}
-function lvSteps(ph){const i=["weighing","measuring","done"].indexOf(ph);
+function lvSteps(ph,row={}){const i=["weighing","measuring","done"].indexOf(ph);
+ lv("steps").children[1].style.display=ph==="measuring"||row.impedance||hasImpedance(row.p)?"":"none";
  lv("steps").querySelectorAll("span").forEach((s,j)=>s.className=j<i?"ok":j===i?"cur":"")}
 function lvHide(){$("#live").classList.remove("on");LV.phase=null;clearTimeout(LV.hideT)}
 function lvPrev(row,key){const v=DATA.filter(d=>d.p===row.p&&d!==row&&d.t<row.t&&d[key]!=null);return v.length?v[v.length-1]:null}
@@ -1078,7 +1082,8 @@ window.scaleLive=function(ev){
  const box=$("#live");clearTimeout(LV.hideT);
  if(ev.phase==="off"){
   if(LV.phase==="weighing"||LV.phase==="measuring"){LV.phase="off";box.dataset.phase="off";
-   lv("msg").textContent=Tr("You stepped off before it finished");lv("hint").textContent=Tr("Nothing was saved. Step on again and stand still.");
+   lv("msg").textContent=Tr(ev.saved?"Saved":"You stepped off before it finished");
+   lv("hint").textContent=Tr(ev.saved?"The same weight was already added less than an hour ago.":"Nothing was saved. Step on again and stand still.");
    LV.hideT=setTimeout(lvHide,5000)}
   return}
  if(ev.phase==="nomatch"){   // saved, but the weight is near no one's last weight
@@ -1090,7 +1095,7 @@ window.scaleLive=function(ev){
   LV.hideT=setTimeout(lvHide,10000);return}
  if(!LV.phase||LV.phase==="off"||(LV.phase==="done"&&ev.phase!=="done")){   // a new weigh-in starts
   lv("res").replaceChildren();lv("res").classList.remove("show");lv("tags").replaceChildren();LV.shown=0;lv("num").textContent="0.00"}
- LV.phase=ev.phase;box.dataset.phase=ev.phase;box.classList.add("on");lvSteps(ev.phase);
+ LV.phase=ev.phase;box.dataset.phase=ev.phase;box.classList.add("on");lvSteps(ev.phase,ev.row||{p:ev.person});
  if(ev.weight){LV.target=ev.weight;if(!LV.raf)LV.raf=requestAnimationFrame(lvTween)}
  lv("who").textContent=ev.person?(ev.person==="me"?Tr("Weighing you"):Tr("Weighing {n}",{n:ev.person})):"";
  if(ev.phase==="weighing"){lv("msg").textContent=Tr("Stand still…");lv("hint").textContent=Tr("Reading your weight")}
@@ -1110,6 +1115,7 @@ window.scaleLive=function(ev){
    lvCard(Tr("Body type"),Tr(r.fatClass),Tr(r.leanLow?"Low muscle and bone":"Enough muscle and bone")+(lvPrev(r,"type")&&lvPrev(r,"type").type!==r.type?" · "+Tr("changed since last time"):"")));
   if(r.type){const g=el("div",{class:"lv-grid"});const prev=lvPrev(r,"type");g.append(bodyGrid(r,prev&&prev.type!==r.type?{before:prev}:{},true));res.append(g)}
   if(r.impedance)lv("hint").textContent=Tr("Added to your history, impedance {i} Ω. Close this to see the charts.",{i:r.impedance});
+  else if(!hasImpedance(r.p))lv("hint").textContent=Tr("Added to your history. Close this to see the charts.");
   else{lv("steps").children[1].className="";
    lv("hint").textContent=Tr("Impedance wasn't measured this time. Stand barefoot until the number stops blinking.")}
   setTimeout(()=>res.classList.add("show"),350);
