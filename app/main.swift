@@ -533,7 +533,7 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         updateLoginItem()
         logger.onLog = { [weak self] s, row in
             guard let self else { return }
-            lastText = "\(s) · \(localTime(row["scale_time"] ?? ""))"
+            lastText = loadConfig().profiles.isEmpty ? lastLogged() : "\(s) · \(localTime(row["scale_time"] ?? ""))"
             refreshMenuText()
             _ = buildDashboard()  // keep dashboard.html on disk current
             guard row["person"] != "other" else {   // matches no one: say so, and wait for them to step off
@@ -551,12 +551,13 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in self?.checkReminders() }
         checkReminders()
-        if loadConfig().profiles.isEmpty { openDashboard() }  // to add the first person
     }
 
     func lastLogged() -> String? {
-        guard let last = readCSV(logURL).last(where: { $0["person"] != "other" && $0["person"] != DELETED }) else { return nil }
-        return "\(last["person"] ?? "") \(last["weight"] ?? "") kg · \(localTime(last["scale_time"] ?? ""))"
+        let nobody = loadConfig().profiles.isEmpty
+        guard let last = readCSV(logURL).last(where: { $0["person"] != DELETED && (nobody || $0["person"] != "other") }) else { return nil }
+        let name = nobody ? "" : "\(last["person"] ?? "") "
+        return "\(name)\(last["weight"] ?? "") kg · \(localTime(last["scale_time"] ?? ""))"
     }
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {

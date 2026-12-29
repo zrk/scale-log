@@ -13,7 +13,7 @@ No account, no cloud, no pairing: the scale broadcasts every measurement, and Sc
 ## What this fork changes
 
 - Supports the Mi Smart Scale 2. Its clock is never set, so its weigh-ins get the Mac's time.
-- The window never opens by itself, except at launch while no person has been added yet.
+- The window never opens by itself.
 - The "Last:" line in the menu always shows the date and local time.
 - People without any impedance reading don't get empty charts or impedance advice.
 
@@ -92,6 +92,9 @@ in System Settings → Privacy & Security → Bluetooth.
    the app talks to you as "you" ("Your results", "Time to weigh in").
 3. Step on the scale and stand still until the number stops blinking. On the Mi Body Composition
    Scale 2 stand **barefoot**, so it can measure impedance; on the Mi Smart Scale 2 socks are fine.
+
+Adding people is optional: without them Scale Log is a plain log and every weigh-in is saved with
+the person `other`.
 
 To start at login, use **Launch at Login** in the menu.
 
