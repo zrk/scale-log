@@ -138,6 +138,123 @@ EDITS = {
 }
 
 
+BODY_TIME = "2024-03-05 08:09:10"
+NEXT_BODY_SETTLED = "0224e807030509090a00006440"  # an hour later, 82.42 kg
+NEXT_BODY_TIME = "2024-03-05 09:09:10"
+
+
+def home(*packets):
+    return ["HOME-SCALE " + p for p in packets]
+
+
+def new(*packets):
+    return ["NEW-SCALE " + p for p in packets]
+
+
+def third(*packets):
+    return ["THIRD-SCALE " + p for p in packets]
+
+
+IS_MINE, NOT_MINE = ["mine NEW-SCALE"], ["other NEW-SCALE"]
+MINE = {"mine": ["HOME-SCALE"], "other": []}
+BOTH_MINE = {"mine": ["HOME-SCALE", "NEW-SCALE"], "other": []}
+ONE_IGNORED = {"mine": ["HOME-SCALE"], "other": ["NEW-SCALE"]}
+
+
+def saved(weight):
+    return f"notice\t{weight} kg\tWeigh-in saved"
+
+
+def unsaved(weight):
+    return f"notice\tNot saved: {weight} kg\tThis came from an unknown scale. Click here if it is yours."
+
+
+def question(weight):
+    return f"question\tNot saved: {weight} kg from an unknown scale. Is it yours?"
+
+
+# name: (scales.json before, None for no file, runs of the app, expected rows, notices, scales.json after)
+SCALES = {
+    "first scale with a saved weigh-in becomes mine":
+        (None, [home(SETTLED, OFF)], [row(SETTLED)], [saved("70.00")], MINE),
+    "first scale that sends only unsettled or ignored packets is not remembered":
+        (None, [home(*LEFT_EARLY, LIGHT, POUNDS)], [], [], None),
+    "scale that only passed by does not stop the next one from becoming mine":
+        (None, [new(*LEFT_EARLY) + home(SETTLED)], [row(SETTLED)], [saved("70.00")], MINE),
+    "packet without an id is saved but no scale is remembered":
+        (None, [[SETTLED]], [row(SETTLED)], [saved("70.00")], None),
+    "second scale does not reach the csv":
+        (None, [home(SETTLED, OFF) + new(OTHER)], [row(SETTLED)], [saved("70.00"), unsaved("80.00")], MINE),
+    "my scale is known after a restart":
+        (MINE, [new(OTHER) + home(SETTLED)], [row(SETTLED)], [unsaved("80.00"), saved("70.00")], MINE),
+    "broken scales.json counts as nothing remembered":
+        ("{", [home(SETTLED)], [row(SETTLED)], [saved("70.00")], MINE),
+    "unknown scale with the very same packet does not hide the weigh-in of my scale":
+        (MINE, [home(BODY_SETTLED) + new(BODY_IMPEDANCE) + home(BODY_IMPEDANCE)],
+         [row(BODY_IMPEDANCE, time=BODY_TIME, impedance="500")], [unsaved("70.00"), saved("70.00")], MINE),
+    "alternating repeats of two scales give one row and one notice":
+        (MINE, [(home(SETTLED) + new(OTHER) + home(OFF) + new(MOVING)) * 3],
+         [row(SETTLED)], [saved("70.00"), unsaved("80.00")], MINE),
+    "each weigh-in of an unknown scale gives one notice":
+        (MINE, [new(SETTLED, OFF, SETTLED, OFF, OTHER, OFF)], [], [unsaved("70.00"), unsaved("80.00")], MINE),
+    "the answer mine saves the waiting weigh-ins and the repeats add nothing":
+        (MINE, [new(OTHER, HEAVIER) + IS_MINE + new(OTHER, HEAVIER, OTHER)],
+         [row(OTHER, "80.00"), row(HEAVIER, "72.80")],
+         [unsaved("80.00"), unsaved("72.80"), saved("80.00"), saved("72.80")], BOTH_MINE),
+    "after the answer mine the next weigh-in is saved at once, also after a restart":
+        (MINE, [new(OTHER) + IS_MINE + new(HEAVIER), new(SETTLED)],
+         [row(OTHER, "80.00"), row(HEAVIER, "72.80"), row(SETTLED)],
+         [unsaved("80.00"), saved("80.00"), saved("72.80"), saved("70.00")], BOTH_MINE),
+    "the answer not mine silences the scale, also after a restart":
+        (MINE, [new(OTHER) + NOT_MINE + new(HEAVIER), new(SETTLED)], [], [unsaved("80.00")], ONE_IGNORED),
+    "a second answer not mine keeps the first ignored scale":
+        (MINE, [new(OTHER) + NOT_MINE + [f"THIRD-SCALE {SETTLED}", "other THIRD-SCALE"]], [],
+         [unsaved("80.00"), unsaved("70.00")], {**MINE, "other": ["NEW-SCALE", "THIRD-SCALE"]}),
+    "XMTZC05HM as an unknown scale is saved with its impedance and its own time once accepted":
+        (MINE, [new(BODY_SETTLED, BODY_IMPEDANCE, BODY_OFF) + IS_MINE + new(BODY_IMPEDANCE, BODY_OFF)],
+         [row(BODY_IMPEDANCE, time=BODY_TIME, impedance="500")], [unsaved("70.00"), saved("70.00")], BOTH_MINE),
+    "weigh-in that is still waiting for its impedance survives the answer mine":
+        (MINE, [new(BODY_IMPEDANCE, NEXT_BODY_SETTLED) + IS_MINE],
+         [row(BODY_IMPEDANCE, time=BODY_TIME, impedance="500"), row(NEXT_BODY_SETTLED, "82.42", NEXT_BODY_TIME)],
+         [unsaved("70.00"), saved("70.00"), saved("82.42")], BOTH_MINE),
+}
+
+# name: (packets, the question in the small window after each line while there is one)
+QUESTIONS = {
+    "my scale brings no question":
+        (home(SETTLED, OFF), []),
+    "the question shows the last weight until the answer mine":
+        (new(OTHER, HEAVIER) + IS_MINE + new(HEAVIER), [question("80.00"), question("72.80")]),
+    "the question goes away after the answer not mine":
+        (new(OTHER) + NOT_MINE + new(HEAVIER), [question("80.00")]),
+    "with two unknown scales the last one is asked about first":
+        (new(OTHER) + third(HEAVIER) + ["mine THIRD-SCALE"] + NOT_MINE,
+         [question("80.00"), question("72.80"), question("80.00")]),
+}
+
+# name: (scales.json before, packets, the phases the open page gets)
+LIVE = {
+    "first scale moves the live screen":
+        (None, home(MOVING, SETTLED), ["weighing", "done"]),
+    "unknown scale does not move the live screen":
+        (MINE, home(MOVING) + new(MOVING, OTHER) + home(SETTLED), ["weighing", "done"]),
+    "after the answer mine the live screen is free for the next weigh-in":
+        (MINE, new(BODY_IMPEDANCE) + IS_MINE + new(NEXT_BODY_SETTLED), ["done", "measuring", "nomatch"]),
+    "repeat of the last packet after the answer mine does not move the live screen":
+        (MINE, new(BODY_IMPEDANCE) + IS_MINE + new(BODY_IMPEDANCE), ["done"]),
+}
+
+
+def seed_scales(folder, scales):
+    if scales is not None:
+        Path(folder, "scales.json").write_text(scales if isinstance(scales, str) else json.dumps(scales))
+
+
+def remembered(folder):
+    file = Path(folder, "scales.json")
+    return json.loads(file.read_text()) if file.exists() else None
+
+
 def seed(folder, rows, people):
     if people is not None:
         Path(folder, "profiles.json").write_text(json.dumps({"match_kg": 6, "profiles": people}))
@@ -233,6 +350,53 @@ class Replay(unittest.TestCase):
             got = event.get("row", event)
             self.assertEqual({k: got[k] for k in data}, data)
 
+    def check_scales(self, before, runs, expected, notices, after):
+        with tempfile.TemporaryDirectory() as folder:
+            seed_scales(folder, before)
+            got_notices = [line for lines in runs for line in replay(folder, lines)]
+            rows = logged(Path(folder, "weighins.csv"))
+            scales = remembered(folder)
+        self.assertEqual([r["raw"] for r in rows], [e["raw"] for e in expected])
+        self.assertEqual(got_notices, notices)
+        self.assertEqual(scales, after)
+        for got, want in zip(rows, expected):
+            self.check_row(got, want)
+
+    def check_questions(self, packets, questions):
+        with tempfile.TemporaryDirectory() as folder:
+            seed_scales(folder, MINE)
+            self.assertEqual(replay(folder, packets, "question"), questions)
+
+    def check_live(self, scales, packets, phases):
+        with tempfile.TemporaryDirectory() as folder:
+            seed(folder, [], [ME])
+            seed_scales(folder, scales)
+            events = [page_call(line) for line in replay(folder, packets, "event")]
+        self.assertEqual([e["phase"] for e in events], phases)
+
+    def test_unwritable_file_keeps_the_scale_unknown_and_the_question(self):
+        with tempfile.TemporaryDirectory() as folder:
+            seed(folder, [YESTERDAY], None)
+            Path(folder, "weighins.csv").chmod(0o444)
+            replay(folder, home(SETTLED))
+            first = remembered(folder)
+            seed_scales(folder, MINE)
+            questions = replay(folder, new(OTHER) + IS_MINE, "question")
+            scales = remembered(folder)
+        self.assertIsNone(first)
+        self.assertEqual(set(questions), {question("80.00")})
+        self.assertEqual(len(questions), 3)  # after each line and at the end
+        self.assertEqual(scales, MINE)
+
+    def test_two_late_weighins_of_the_first_scale_are_both_saved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            notices = replay(folder, home(BODY_SETTLED, NEXT_BODY_SETTLED))
+            rows = logged(Path(folder, "weighins.csv"))
+            scales = remembered(folder)
+        self.assertEqual(sorted(r["scale_time"] for r in rows), [BODY_TIME, NEXT_BODY_TIME])
+        self.assertEqual(sorted(notices), [saved("70.00"), saved("82.42")])
+        self.assertEqual(scales, MINE)
+
 
 class Page(unittest.TestCase):
     maxDiff = None
@@ -277,6 +441,9 @@ def add_cases(suite, check, cases):
 
 add_cases(Replay, Replay.check, CASES)
 add_cases(Replay, Replay.check_events, EVENTS)
+add_cases(Replay, Replay.check_scales, SCALES)
+add_cases(Replay, Replay.check_questions, QUESTIONS)
+add_cases(Replay, Replay.check_live, LIVE)
 add_cases(Page, Page.check, PAGES)
 add_cases(Page, Page.check_edit, EDITS)
 

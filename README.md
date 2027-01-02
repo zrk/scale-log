@@ -18,6 +18,9 @@ This is a fork of [timu/scale-log](https://github.com/timu/scale-log), the origi
 - There is no menu bar icon. Open the app again to see a small window with the last weigh-in, the
   Bluetooth state and everything the menu had. The Dock icon is there only while a window is open.
 - Every saved weigh-in gives a notification.
+- It remembers your scale: the first one whose weigh-in is saved. A weigh-in from any other scale is
+  not saved. You get a notification, and the small window asks if that scale is yours. Answer before you
+  quit the app: if you say yes, the weigh-ins it heard so far are saved too.
 - A weigh-in never opens a window, and neither does starting at login.
 - The "Last:" line always shows the date and local time.
 - People without any impedance reading don't get empty charts or impedance advice.
@@ -80,7 +83,8 @@ git pull
 open ~/Applications/"Scale Log.app"
 ```
 
-After an update macOS may ask again to allow Bluetooth, because each build has a new signature.
+macOS may ask once more to allow Bluetooth after the first update to this version. After later updates it
+should not ask, because every build now identifies itself to macOS in the same way.
 
 On first launch macOS asks to allow **Bluetooth** (needed to hear the scale) and
 **notifications** (for saved weigh-ins and reminders). If you missed the Bluetooth prompt, allow Scale Log
@@ -134,6 +138,7 @@ Everything stays in `~/Library/Application Support/ScaleLog/` (small window → 
 | `profiles.json` | People and settings |
 | `measurements.csv` | Waist, hip and neck measurements |
 | `notes.json` | Tags and notes per weigh-in |
+| `scales.json` | Which scales are yours and which to ignore. To be asked again, quit Scale Log and delete this file: the next scale that saves a weigh-in becomes yours |
 | `dashboard.html` | The latest dashboard, viewable in any browser |
 
 Only raw measurements are stored; every metric is calculated when the dashboard opens, so a

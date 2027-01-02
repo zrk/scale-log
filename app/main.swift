@@ -18,6 +18,7 @@ let logURL = dataDir.appendingPathComponent("weighins.csv")
 let dashURL = dataDir.appendingPathComponent("dashboard.html")
 let measuresURL = dataDir.appendingPathComponent("measurements.csv")  // waist/hip/neck, typed in by hand
 let notesURL = dataDir.appendingPathComponent("notes.json")            // tags/notes per weigh-in
+let scalesURL = dataDir.appendingPathComponent("scales.json")          // which scales are the user's
 let MFIELDS = ["date", "person", "waist", "hip", "neck"]
 // The log keeps only what the scale measured; the dashboard derives everything else
 // with published formulas (see dashboard_template.html), so formulas can change without
@@ -67,6 +68,18 @@ func loadConfig() -> Config {
 func saveConfig(_ c: Config) {
     let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
     try? e.encode(c).write(to: profilesURL, options: .atomic)
+}
+
+/// Bluetooth ids of the scales the user has (`mine`) and of the ones to ignore (`other`).
+struct Scales: Codable {
+    var mine: [String] = [], other: [String] = []
+}
+func loadScales() -> Scales {
+    (try? JSONDecoder().decode(Scales.self, from: Data(contentsOf: scalesURL))) ?? Scales()
+}
+func saveScales(_ s: Scales) {
+    let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
+    try? e.encode(s).write(to: scalesURL, options: .atomic)
 }
 
 // MARK: - Packets
@@ -155,6 +168,12 @@ func weighinNotice(_ row: [String: String], people: Bool) -> (title: String, bod
     return (people ? "\(row["person"] ?? ""): \(weight)" : weight, T("Weigh-in saved"))
 }
 
+func kgText(_ w: Double) -> String { String(format: "%.2f", w) }
+
+func unknownScaleNotice(_ r: Reading) -> (title: String, body: String) {
+    (T("Not saved: {w} kg", ["w": kgText(r.weight)]), T("This came from an unknown scale. Click here if it is yours."))
+}
+
 /// What the open dashboard gets about a logged weigh-in.
 func weighinEvent(_ row: [String: String], people: Bool) -> [String: Any] {
     if people && row["person"] == "other" {   // matches no one: say so
@@ -165,7 +184,8 @@ func weighinEvent(_ row: [String: String], people: Bool) -> [String: Any] {
     return ["phase": "done", "row": r]
 }
 
-final class Logger {
+class Logger {
+    var lastPacket = Data()
     var cfg = loadConfig()
     var done = Set<String>()
     var pending: [String: (Reading, Date)] = [:]
@@ -207,8 +227,9 @@ final class Logger {
         }
     }
 
-    func flushStale() {
-        for (_, (r, seen)) in pending where Date().timeIntervalSince(seen) > 30 { write(r) }
+    func flushStale(after seconds: TimeInterval) {
+        // write() can hand the rest of `pending` over to another logger (App.adopt)
+        for (t, (r, seen)) in pending where pending[t] != nil && Date().timeIntervalSince(seen) > seconds { write(r) }
     }
 
     /// False when the row did not reach the file.
@@ -226,10 +247,16 @@ final class Logger {
         } catch { return false }
     }
 
-    func write(_ r: Reading) {
+    func note(_ r: Reading) {
+        done.insert(r.time); pending[r.time] = nil
+        logged.append((r.weight, scaleDate(r.time)))
+    }
+
+    /// False when the weigh-in did not reach the csv.
+    @discardableResult func write(_ r: Reading) -> Bool {
         cfg = loadConfig()  // pick up profile edits made while running
         let w = r.weight
-        var row: [String: String] = ["scale_time": r.time, "weight": String(format: "%.2f", w),
+        var row: [String: String] = ["scale_time": r.time, "weight": kgText(w),
                                      "impedance": r.impedance.flatMap { $0 > 0 ? String($0) : nil } ?? "",
                                      "raw": r.raw, "person": "other"]
         let iso = DateFormatter(); iso.locale = Locale(identifier: "en_US_POSIX"); iso.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
@@ -241,9 +268,28 @@ final class Logger {
             saveConfig(cfg)
         }
         let saved = append(row)
-        done.insert(r.time); pending[r.time] = nil
-        logged.append((w, scaleDate(r.time)))
+        note(r)
         if saved { onLog?(row) }
+        return saved
+    }
+}
+
+/// A scale that is not the user's (yet). It has its own state, so its packets cannot disturb the user's scale,
+/// and its weigh-ins wait here instead of going to the csv.
+final class Guest: Logger {
+    let id: String, onWait: (Guest) -> Void
+    var waiting: [Reading] = [], lastWait = Date.distantPast
+
+    init(id: String, onWait: @escaping (Guest) -> Void) {
+        self.id = id; self.onWait = onWait
+        super.init()
+    }
+
+    override func write(_ r: Reading) -> Bool {
+        note(r)
+        waiting.append(r); lastWait = Date()
+        onWait(self)
+        return false
     }
 }
 
@@ -494,7 +540,9 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
     var web: WKWebView?
     var homeWindow: NSWindow?  // the small one
     var openWindows = Set<NSWindow>()  // a minimized window counts as open
-    var lastPacket = Data()
+    var scales = loadScales()
+    var guests: [String: Guest] = [:]
+    lazy var notify: ((title: String, body: String)) -> Void = { [unowned self] in post($0) }
     let lastLabel = NSTextField(labelWithString: "")
     let btLabel = NSTextField(labelWithString: "")
     let remindLabel = NSTextField(labelWithString: "")
@@ -504,6 +552,20 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
     let folderButton = NSButton(title: "", target: nil, action: #selector(openFolder))
     let importButton = NSButton(title: "", target: nil, action: #selector(importZeppExport))
     let quitButton = NSButton(title: "", target: nil, action: #selector(NSApplication.terminate(_:)))
+    let askLabel = NSTextField(labelWithString: "")
+    let mineButton = NSButton(title: "", target: nil, action: #selector(scaleIsMine))
+    let otherButton = NSButton(title: "", target: nil, action: #selector(scaleIsNotMine))
+    lazy var askBox = column([askLabel, NSStackView(views: [mineButton, otherButton])], spacing: 8)
+
+    func refreshQuestion() {
+        let weighin = asked?.waiting.last
+        askBox.isHidden = weighin == nil
+        askLabel.stringValue = weighin.map {
+            T("Not saved: {w} kg from an unknown scale. Is it yours?", ["w": kgText($0.weight)]) } ?? ""
+        mineButton.title = T("It's My Scale")
+        otherButton.title = T("Not Mine")
+        if let homeWindow { fitToTexts(homeWindow) }
+    }
 
     func refreshTexts() {
         openButton.title = T("Open Dashboard")
@@ -520,6 +582,7 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         case nil, .unknown?, .resetting?: btLabel.stringValue = T("Bluetooth: starting…")
         default: btLabel.stringValue = T("Bluetooth unavailable")
         }
+        refreshQuestion()
         checkReminders()
     }
 
@@ -543,7 +606,7 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
 
     func makeHomeWindow() -> NSWindow {
         hintLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize); hintLabel.textColor = .secondaryLabelColor
-        let all = column([column([lastLabel, btLabel, remindLabel], spacing: 6),
+        let all = column([column([lastLabel, btLabel, remindLabel], spacing: 6), askBox,
                           column([openButton, folderButton, importButton], spacing: 8),
                           loginBox, hintLabel, quitButton], spacing: 16)
         all.setCustomSpacing(28, after: hintLabel)
@@ -573,7 +636,7 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
         refreshTexts()
         logger.onLog = { [weak self] row in self?.weighinLogged(row) }
         central = CBCentralManager(delegate: self, queue: .main)
-        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.logger.flushStale() }
+        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.flushStale(after: 30) }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in self?.checkReminders() }
         checkReminders()
@@ -627,10 +690,69 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
 
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral,
                         advertisementData ad: [String: Any], rssi: NSNumber) {
-        guard let d = scalePacket(ad), d != lastPacket else { return }
-        lastPacket = d
+        if let d = scalePacket(ad) { receive(d, from: p.identifier.uuidString) }
+    }
+
+    /// The logger for a scale's packets, nil for a scale to ignore. No id: a replayed packet of the user's scale.
+    func logger(for id: String?) -> Logger? {
+        guard let id, !scales.mine.contains(id) else { return logger }
+        guard !scales.other.contains(id) else { return nil }
+        let guest = guests[id] ?? Guest(id: id) { [unowned self] in weighinWaits($0) }
+        guests[id] = guest
+        return guest
+    }
+
+    func receive(_ d: Data, from id: String?) {
+        guard let log = logger(for: id), d != log.lastPacket else { return }
+        log.lastPacket = d
         guard let r = decode(d) else { return }
-        logger.handle(r)       // may log the weigh-in -> onLog -> "done"
+        let isLive = log === logger || scales.mine.isEmpty  // asked first: handle() can adopt the scale
+        log.handle(r)          // may log the weigh-in -> onLog -> "done"
+        if isLive { moveLive(r) }
+    }
+
+    func flushStale(after seconds: TimeInterval) {
+        for guest in guests.values { guest.flushStale(after: seconds) }
+        logger.flushStale(after: seconds)
+    }
+
+    func weighinWaits(_ guest: Guest) {
+        if scales.mine.isEmpty { adopt(guest) } else { notify(unknownScaleNotice(guest.waiting.last!)) }
+        refreshQuestion()
+    }
+
+    /// The first scale and the answer "It's My Scale" go the same way. A weigh-in that the csv did not take
+    /// keeps waiting, and the scale stays unknown, so the question stays too.
+    func adopt(_ guest: Guest) {
+        guest.waiting = guest.waiting.filter { !logger.write($0) }
+        guard guest.waiting.isEmpty else { return }
+        logger.pending.merge(guest.pending) { mine, _ in mine }
+        guest.pending = [:]
+        logger.lastPacket = guest.lastPacket  // its next repeat is no news
+        scales.mine.append(guest.id); saveScales(scales)
+        guests[guest.id] = nil
+    }
+
+    /// The scale that the question in the small window is about.
+    var asked: Guest? { guests.values.filter { !$0.waiting.isEmpty }.max { $0.lastWait < $1.lastWait } }
+
+    @objc func scaleIsMine() { if let asked { answer(asked, mine: true) } }
+    @objc func scaleIsNotMine() { if let asked { answer(asked, mine: false) } }
+
+    func answer(_ guest: Guest, mine: Bool) {
+        if mine {
+            let before = live
+            adopt(guest)
+            live = before  // these weigh-ins are over, they must not hold up the next one on the live screen
+            if web != nil { loadPage() }  // the page expects weigh-ins in order of time
+        } else {
+            scales.other.append(guest.id); saveScales(scales)
+            guests[guest.id] = nil
+        }
+        refreshQuestion()
+    }
+
+    func moveLive(_ r: Reading) {
         guard r.kg else { return }
         let onScale = r.weight >= 10 && !r.removed
         switch (live, onScale) {
@@ -803,23 +925,42 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, NSWi
     func updateLoginBox() { loginBox.state = SMAppService.mainApp.status == .enabled ? .on : .off }
 }
 
-// Test mode: ScaleLog --replay packets.txt  (hex packet per line; use with SCALELOG_DIR)
+func bytes(_ hex: String) -> Data {
+    var d = Data(), s = Substring(hex)
+    while s.count >= 2 { d.append(UInt8(s.prefix(2), radix: 16)!); s = s.dropFirst(2) }
+    return d
+}
+
+/// "<hex>" is a packet of the user's scale, "<id> <hex>" one of scale <id>, "mine <id>" and "other <id>" are the answers.
+func replay(_ line: Substring, in a: App) {
+    let words = line.split(separator: " ").map(String.init)
+    switch words[0] {
+    case "mine", "other": if let guest = a.guests[words[1]] { a.answer(guest, mine: words[0] == "mine") }
+    default: a.receive(bytes(words.last!), from: words.count > 1 ? words[0] : nil)
+    }
+}
+
+func printReplay(_ a: App) {
+    for call in a.jsQueue { print("event", call, separator: "\t") }
+    a.jsQueue = []
+    if !a.askLabel.stringValue.isEmpty { print("question", a.askLabel.stringValue, separator: "\t") }
+}
+
+// Test mode: ScaleLog --replay packets.txt  (a line per packet or answer, see replay(); use with SCALELOG_DIR)
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--replay" {
     let a = App(), lg = a.logger, w = NSWindow()  // stands for the open dashboard, never put on screen
     a.window = w; a.openWindows.insert(w)
+    a.notify = { print("notice", $0.title, $0.body, separator: "\t") }
     lg.onLog = { row in
-        let n = weighinNotice(row, people: !lg.cfg.profiles.isEmpty)
-        print("notice", n.title, n.body, separator: "\t")
+        a.notify(weighinNotice(row, people: !lg.cfg.profiles.isEmpty))
         a.showResult(row)
-        for call in a.jsQueue { print("event", call, separator: "\t") }
-        a.jsQueue = []
     }
     for line in (try! String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)).split(separator: "\n") {
-        var d = Data(); var s = Substring(line.trimmingCharacters(in: .whitespaces))
-        while s.count >= 2 { d.append(UInt8(s.prefix(2), radix: 16)!); s = s.dropFirst(2) }
-        if let r = decode(d) { lg.handle(r) }
+        replay(line, in: a)
+        printReplay(a)
     }
-    for (_, (r, _)) in lg.pending { lg.write(r) }
+    a.flushStale(after: -1)
+    printReplay(a)
     exit(0)
 }
 

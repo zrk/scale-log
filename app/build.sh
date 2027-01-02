@@ -36,7 +36,8 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 </dict></plist>
 EOF
 sed -i '' "s/>VERSION</>$VERSION</" "$APP/Contents/Info.plist"
-codesign --force --sign - "$APP"
+# without a fixed requirement an ad hoc signature names the exact build, and macOS takes each update for a new app
+codesign --force --sign - -r='designated => identifier "io.github.timu.scalelog"' "$APP"
 [[ "${1:-}" == "--no-install" ]] && { echo "built app/$APP"; exit 0 }
 mkdir -p ~/Applications
 rm -rf ~/Applications/"Scale Log.app"
