@@ -10,6 +10,8 @@ the vendor app's scores.
 
 No account, no cloud, no pairing: the scale broadcasts every measurement, and Scale Log listens.
 
+This is a fork of [timu/scale-log](https://github.com/timu/scale-log), the original app by timu.
+
 ## What this fork changes
 
 - Supports the Mi Smart Scale 2. Its clock is never set, so its weigh-ins get the Mac's time.
@@ -56,22 +58,8 @@ No account, no cloud, no pairing: the scale broadcasts every measurement, and Sc
 
 ## Install
 
-With [Homebrew](https://brew.sh):
-
-```bash
-brew install timu/tap/scale-log
-scale-log
-```
-
-If Homebrew says the tap isn't trusted, run `brew trust --tap timu/tap` and install again.
-
-Homebrew downloads the source and compiles the app on your Mac (about a minute), so macOS opens it
-without security warnings. `scale-log` starts the app. Update with `brew upgrade scale-log`.
-
-Homebrew installs the original app, without the changes of this fork: it has a menu bar icon, and
-**Launch at Login** is in its menu.
-
-Or build it yourself:
+If you already have the original app, quit and remove it first (`brew uninstall scale-log` if it came
+from Homebrew). If you built it yourself, also delete or rename its `scale-log` source folder. Both apps use the same data folder, so your history stays, but don't run them together.
 
 ```bash
 git clone https://github.com/zrk/scale-log.git
@@ -83,20 +71,35 @@ open ~/Applications/"Scale Log.app"
 `build.sh` compiles one app for both Apple silicon and Intel, signs it for your Mac only (ad hoc),
 and installs it to `~/Applications`.
 
+To update, open Scale Log again, click **Quit Scale Log** in its small window, then run this in the
+`scale-log` folder:
+
+```bash
+git pull
+./app/build.sh
+open ~/Applications/"Scale Log.app"
+```
+
 After an update macOS may ask again to allow Bluetooth, because each build has a new signature.
 
 On first launch macOS asks to allow **Bluetooth** (needed to hear the scale) and
 **notifications** (for saved weigh-ins and reminders). If you missed the Bluetooth prompt, allow Scale Log
 in System Settings → Privacy & Security → Bluetooth.
 
+### The original app
+
+Homebrew has only the original app, without the changes of this fork. It does not support the Mi Smart
+Scale 2. To install it, follow the [original README](https://github.com/timu/scale-log#install).
+
 ## First use
 
 1. Open Scale Log. In its small window click **Open Dashboard**.
-2. Step on the scale and stand still until the number stops blinking. On the Mi Body Composition
+2. Set the scale to **kg**: weigh-ins in pounds or jin are ignored.
+3. Step on the scale and stand still until the number stops blinking. On the Mi Body Composition
    Scale 2 stand **barefoot**, so it can measure impedance; on the Mi Smart Scale 2 socks are fine.
-3. With the Mi Smart Scale 2 that's all: there is nothing to fill in, and the dashboard shows your
+4. With the Mi Smart Scale 2 that's all: there is nothing to fill in, and the dashboard shows your
    weight history.
-4. With the Mi Body Composition Scale 2 a **People** form appears at the bottom of the dashboard after
+5. With the Mi Body Composition Scale 2 a **People** form appears at the bottom of the dashboard after
    the first weigh-in with impedance. Add everyone who uses the scale: name, height, birth month, sex
    and a rough current weight. Weigh-ins are matched to people by weight, within 6 kg. Name yourself
    `me` and the app talks to you as "you" ("Your results", "Time to weigh in").
@@ -175,6 +178,7 @@ and `--import-zepp FOLDER`; set `SCALELOG_DIR` to work on a separate data folder
 
 - Only the Mi Body Composition Scale 2 and the Mi Smart Scale 2 are supported. The older Mi Smart Scale uses a different
   format.
+- Only weigh-ins in kilograms are saved. With the scale set to pounds or jin the app shows nothing.
 - Body fat is estimated from BMI, age and sex (CUN-BAE) because no validated public equation exists
   for this scale's foot-to-foot impedance. It tracks weight; it can't show fat turning into muscle.
 - The scale's own internal memory isn't read; weigh-ins made while Scale Log isn't running are
